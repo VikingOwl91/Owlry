@@ -93,7 +93,9 @@ changelog entry. To try a change to the workflow before tagging, run it by
 hand from the Actions tab (`workflow_dispatch`) with `tag` set to `main`: it
 builds and tests everything and proves the AUR key, but publishes nothing.
 
-Repo settings it needs: the secret `VIKINGOWL_AUR_SSH_KEY` and the variable
+Repo settings it needs: the secret `VIKINGOWL_AUR_SSH_KEY` (a private key
+without a passphrase, used only by this workflow, whose public half is on the
+AUR account) and the variable
 `VIKINGOWL_AUR_GIT_EMAIL` (optionally `VIKINGOWL_AUR_GIT_NAME`) for the AUR
 commit author. The release itself uses the run's own token, so no `GITEA_TOKEN` secret exists
 (Gitea refuses secret names starting with `GITEA_` or `GITHUB_`).

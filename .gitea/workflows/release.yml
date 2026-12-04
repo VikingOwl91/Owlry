@@ -222,6 +222,13 @@ jobs:
           # secret (a fingerprint reveals nothing secret).
           fp=$(ssh-keygen -lf ~/.ssh/aur)
           echo "AUR key: $fp"
+          # The public half of an OpenSSH key is stored in the clear, so the
+          # fingerprint above works even for a key ssh cannot use here: one with
+          # a passphrase, which no one can type on a runner.
+          if ! ssh-keygen -y -P '' -f ~/.ssh/aur >/dev/null 2>&1; then
+            echo "::error::VIKINGOWL_AUR_SSH_KEY ($fp) has a passphrase or is not a private key; the runner cannot unlock it. Use a key without a passphrase that only this workflow holds." >&2
+            exit 1
+          fi
           # Pinned: never trust whatever answers on first use.
           cat > ~/.ssh/known_hosts <<'KEYS'
           aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN
