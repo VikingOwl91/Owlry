@@ -17,16 +17,19 @@ crates/owlry/                  -- everything
 │   ├── lib.rs                 -- module re-exports for integration tests
 │   ├── server.rs              -- IPC daemon (bind + accept loop)
 │   ├── client.rs              -- IPC client (UI mode)
-│   ├── backend.rs             -- SearchBackend abstraction
-│   ├── app.rs                 -- GTK4 setup
-│   ├── ui/                    -- GTK widgets
+│   ├── backend.rs             -- SearchBackend abstraction (+ for_launch)
+│   ├── launch.rs              -- launching, direct commands, open-with helpers (any client)
+│   ├── bench.rs               -- OWLRY_BENCH_EXIT exit points (feature: bench-exit)
+│   ├── app.rs                 -- GTK4 setup (feature: gtk-ui)
+│   ├── ui/                    -- ui::run picks the client; GTK widgets (feature: gtk-ui)
 │   │   ├── main_window.rs     -- MainWindow struct + construction
 │   │   ├── main_window/       -- behavior split out of main_window.rs (2.5)
-│   │   │   ├── launch.rs      -- activation / launching / submenu entry
 │   │   │   ├── navigation.rs  -- key handling, tab + selection movement
+│   │   │   ├── open_with.rs   -- the "Open with…" application picker
 │   │   │   ├── results.rs     -- result list paging
 │   │   │   └── signals.rs     -- widget signal wiring
 │   │   ├── actions.rs         -- contextual actions per result (Right Arrow)
+│   │   ├── labels.rs          -- mode, placeholder and hint texts
 │   │   ├── provider_meta.rs   -- per-provider icons / labels
 │   │   ├── result_row.rs      -- one row widget
 │   │   └── submenu.rs         -- submenu decode (incl. legacy SUBMENU: path)
@@ -100,7 +103,7 @@ just verify                           # fmt-check + check + test + audit
 just install-local
 ```
 
-The toolchain is pinned in `rust-toolchain.toml` (currently 1.97.1) so
+The toolchain is pinned in `rust-toolchain.toml` (currently 1.100.1) so
 rustfmt output stays stable across contributors. The AUR clean-chroot build
 ignores it (Arch `rust` + `RUSTUP_TOOLCHAIN=stable`).
 
