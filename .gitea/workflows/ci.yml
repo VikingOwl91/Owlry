@@ -1,14 +1,18 @@
 # The quality gate (`just verify`: fmt, clippy and tests on both feature axes,
-# cargo audit) on main, on pull requests and on v* tags. The toolchain is the
-# one rust-toolchain.toml pins.
+# cargo audit) on main and on pull requests. A v* tag runs the same gate in
+# release.yml, so it is not repeated here. The toolchain is the one
+# rust-toolchain.toml pins.
 name: CI
 
 on:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
   workflow_dispatch:
+
+# The gate only reads the code.
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.ref }}

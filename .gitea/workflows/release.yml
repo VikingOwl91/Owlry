@@ -31,6 +31,13 @@ on:
         type: boolean
         default: false
 
+# The run's token creates the release and uploads its files, and reads
+# nothing else; the AUR push uses its own key. Declared here so the job does
+# not depend on the repository's default token mode.
+permissions:
+  contents: read
+  releases: write
+
 jobs:
   release:
     runs-on: ubuntu-latest
