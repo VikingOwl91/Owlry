@@ -41,6 +41,15 @@ pub enum Cmd {
     Escape,
 }
 
+/// What the field's last key asked of the clipboard, for the window.
+#[derive(Debug, PartialEq)]
+pub enum Clip {
+    /// Copy or Cut: this text onto the clipboard.
+    Copy(String),
+    /// Paste: read the clipboard into [`Model::paste`].
+    Paste,
+}
+
 /// What the window does after a key or a result.
 #[derive(Debug, PartialEq)]
 pub enum After {
@@ -112,6 +121,8 @@ pub struct Model {
     pub tab_order: Vec<ProviderType>,
     pub palette: Palette,
     pub edit: TextField,
+    /// Set by a key that asks the clipboard; the window takes it.
+    pub clip: Option<Clip>,
     /// What the list shows: the last search's results, or the submenu's
     /// rows that match the field.
     pub results: Vec<LaunchItem>,
@@ -148,6 +159,7 @@ impl Model {
             descs,
             palette,
             edit: TextField::new(""),
+            clip: None,
             results: Vec::new(),
             generation: 0,
             selected: 0,
@@ -247,12 +259,10 @@ impl Model {
             }) if self.edit.text().is_empty() => self.back(),
             Cmd::Edit(press) => {
                 let edited = self.edit.key(&press);
-                // ponytail: no clipboard yet; Copy, Cut and Paste stop at
-                // what the field asks. Wire a wl_data_device (SCTK's
-                // data_device_manager) to write `copy` and read for `paste`.
-                if edited.copy.is_some() || edited.paste {
-                    log::debug!("clipboard not wired: {edited:?}");
-                }
+                self.clip = match edited.copy {
+                    Some(text) => Some(Clip::Copy(text)),
+                    None => edited.paste.then_some(Clip::Paste),
+                };
                 if edited.changed {
                     self.changed()
                 } else {
@@ -293,6 +303,15 @@ impl Model {
             },
             Cmd::Cycle(_) | Cmd::Toggle(_) => After::Same,
             Cmd::Enter { shift } => self.enter(shift),
+        }
+    }
+
+    /// `text` from the clipboard, over the field's selection.
+    pub fn paste(&mut self, text: &str) -> After {
+        if self.edit.paste(text) {
+            self.changed()
+        } else {
+            After::Same
         }
     }
 

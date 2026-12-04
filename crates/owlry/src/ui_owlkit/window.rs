@@ -4,6 +4,7 @@
 //! wl_shm, one out at a time. The window setup follows owlpolkit's
 //! `src/window.rs`.
 
+use std::io::{Read, Write};
 use std::time::Duration;
 
 use owlkit::Rect;
@@ -34,9 +35,20 @@ use wayland_client::protocol::{wl_keyboard, wl_output, wl_seat, wl_shm, wl_surfa
 use wayland_client::{Connection, QueueHandle};
 
 use super::draw::{self, Painter};
-use super::model::{After, Cmd, Look, Model};
+use super::model::{After, Clip, Cmd, Look, Model};
 use crate::providers::LaunchItem;
 use owlkit::kit::{Key, Mods, Press};
+
+mod clip;
+
+use clip::{Clipboard, Selection};
+use smithay_client_toolkit::data_device_manager::WritePipe;
+use smithay_client_toolkit::data_device_manager::data_device::DataDeviceHandler;
+use smithay_client_toolkit::data_device_manager::data_offer::{DataOfferHandler, DragOffer};
+use smithay_client_toolkit::data_device_manager::data_source::DataSourceHandler;
+use wayland_client::protocol::wl_data_device::WlDataDevice;
+use wayland_client::protocol::wl_data_device_manager::DndAction;
+use wayland_client::protocol::wl_data_source::WlDataSource;
 
 /// The layer surface's namespace, for compositor rules.
 const NAMESPACE: &str = "owlry";
@@ -67,6 +79,7 @@ struct App {
     handle: LoopHandle<'static, App>,
     keyboards: Vec<(wl_seat::WlSeat, wl_keyboard::WlKeyboard)>,
     mods: Modifiers,
+    clip: Clipboard,
     layer: LayerSurface,
     scaler: Option<Scaler>,
     scale: Scale,
@@ -136,6 +149,7 @@ pub fn run(model: Model, painter: Painter) -> Result<i32, String> {
     layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
     layer.commit();
 
+    let clip = Clipboard::bind(&globals, &qh);
     let mut app = App {
         registry: RegistryState::new(&globals),
         seat_state: SeatState::new(&globals, &qh),
@@ -148,6 +162,7 @@ pub fn run(model: Model, painter: Painter) -> Result<i32, String> {
         handle,
         keyboards: Vec::new(),
         mods: Modifiers::default(),
+        clip,
         layer,
         scaler,
         scale: Scale::ONE,
@@ -346,7 +361,52 @@ impl App {
     fn key(&mut self, event: KeyEvent) {
         if let Some(cmd) = cmd_of(&event, &self.mods) {
             let after = self.model.key(cmd);
+            match self.model.clip.take() {
+                Some(Clip::Copy(text)) => self.clip.copy(&self.qh, text),
+                Some(Clip::Paste) => self.paste(),
+                None => {}
+            }
             self.after(after);
+        }
+    }
+
+    /// Reads the clipboard into the field: at once when it is this
+    /// window's, else from another client's pipe as it arrives.
+    fn paste(&mut self) {
+        let pipe = match self.clip.selection() {
+            Selection::Own(text) => {
+                let after = self.model.paste(&text);
+                return self.after(after);
+            }
+            Selection::Pipe(pipe) => pipe,
+            Selection::None => return,
+        };
+        let mut text = Vec::new();
+        let read = self.handle.insert_source(pipe, move |_, file, app| {
+            let mut chunk = [0u8; 4096];
+            match (&**file).read(&mut chunk) {
+                Ok(0) => {
+                    let after = app.model.paste(&String::from_utf8_lossy(&text));
+                    app.after(after);
+                    calloop::PostAction::Remove
+                }
+                // One line goes into the field; a megabyte is plenty.
+                Ok(n) if text.len() + n <= 1 << 20 => {
+                    text.extend_from_slice(&chunk[..n]);
+                    calloop::PostAction::Continue
+                }
+                Ok(_) => calloop::PostAction::Remove,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
+                    calloop::PostAction::Continue
+                }
+                Err(e) => {
+                    log::warn!("clipboard read: {e}");
+                    calloop::PostAction::Remove
+                }
+            }
+        });
+        if let Err(e) = read {
+            log::warn!("clipboard read: {e}");
         }
     }
 }
@@ -548,6 +608,7 @@ impl SeatHandler for App {
             self.handle.clone(),
             Box::new(|app, _, event| app.key(event)),
         );
+        self.clip.seat(qh, &seat);
         match keyboard {
             Ok(keyboard) => self.keyboards.push((seat, keyboard)),
             Err(e) => log::warn!("no keyboard: {e}"),
@@ -595,9 +656,10 @@ impl KeyboardHandler for App {
         _: &Connection,
         _: &QueueHandle<Self>,
         _: &wl_keyboard::WlKeyboard,
-        _: u32,
+        serial: u32,
         event: KeyEvent,
     ) {
+        self.clip.serial = serial;
         self.key(event);
     }
     fn repeat_key(
@@ -644,6 +706,75 @@ impl ProvidesRegistryState for App {
         &mut self.registry
     }
     registry_handlers![OutputState, SeatState];
+}
+
+// The clipboard's own events; drag and drop is not taken.
+impl DataDeviceHandler for App {
+    fn enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlDataDevice,
+        _: f64,
+        _: f64,
+        _: &wl_surface::WlSurface,
+    ) {
+    }
+    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
+    fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice, _: f64, _: f64) {}
+    fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
+    fn drop_performed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
+}
+
+impl DataOfferHandler for App {
+    fn source_actions(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &mut DragOffer,
+        _: DndAction,
+    ) {
+    }
+    fn selected_action(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &mut DragOffer,
+        _: DndAction,
+    ) {
+    }
+}
+
+impl DataSourceHandler for App {
+    fn accept_mime(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlDataSource,
+        _: Option<String>,
+    ) {
+    }
+    fn send_request(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        source: &WlDataSource,
+        _: String,
+        mut fd: WritePipe,
+    ) {
+        // A few bytes of one line: the pipe takes them without blocking.
+        if let Some(text) = self.clip.text_for(source)
+            && let Err(e) = fd.write_all(text.as_bytes())
+        {
+            log::warn!("clipboard write: {e}");
+        }
+    }
+    fn cancelled(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &WlDataSource) {
+        self.clip.cancelled(source);
+    }
+    fn dnd_dropped(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {}
+    fn dnd_finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {}
+    fn action(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource, _: DndAction) {}
 }
 
 delegate_dispatch2!(App);
