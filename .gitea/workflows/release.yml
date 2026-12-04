@@ -1,0 +1,235 @@
+# On a v* tag: run the quality gate, build the source tarball, attach it to a
+# release on the forge, build the AUR package from it, and bump owlry on the AUR.
+# By hand (workflow_dispatch): with a version tag, build that tag, and publish
+# only with `publish`; with a branch as `tag`, or none, build that branch or
+# the one it runs on, a dry run that never publishes. A tag push runs the
+# workflow file of the tag's commit, so the dry run is how a change to this
+# file is tried before a tag exists.
+# A dry run with the AUR key set still clones the AUR repository and commits
+# the bump locally, which proves the key; only publishing pushes.
+#
+# Needs: the secret VIKINGOWL_AUR_SSH_KEY (push to the AUR) and the repo
+# variable AUR_GIT_EMAIL (the author of the AUR commit; AUR_GIT_NAME defaults to
+# vikingowl). The release is created with the token Gitea gives each run
+# (secrets.GITHUB_TOKEN); no secret of that kind is set up, and Gitea refuses
+# secret names starting with GITEA_ or GITHUB_.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to build, e.g. v2.9.0; a branch or empty: a dry run of it'
+        required: false
+        default: ''
+      publish:
+        description: 'Create the release and bump the AUR (only with a tag)'
+        type: boolean
+        default: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    env:
+      EVENT: ${{ github.event_name }}
+      REF_NAME: ${{ github.ref_name }}
+      INPUT_TAG: ${{ inputs.tag }}
+      INPUT_PUBLISH: ${{ inputs.publish }}
+      SERVER: https://somegit.dev
+      REPO: Owlibou/owlry
+      CARGO_TERM_COLOR: always
+    steps:
+      # The gate's tools (as in ci.yml), the libraries the package builds and
+      # tests against, and what the release steps use. makepkg refuses root
+      # and the tests want a user: build, test and package as one.
+      - name: Tools
+        run: |
+          set -euo pipefail
+          pacman -Syu --noconfirm --needed git rustup cargo-audit just gtk4 gtk4-layer-shell \
+            glib2 openssl pango xdg-utils which jq openssh pacman-contrib namcap
+          useradd -m builder
+          su builder -c 'rustup default stable'
+
+      # What this run builds (REF), the tag it releases (TAG, empty for a dry
+      # run of a branch) and whether it publishes. Decided here in the shell,
+      # where a boolean input is compared as the text it arrives as.
+      - name: Mode
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = push ]; then
+            tag=$REF_NAME publish=true
+          elif [[ $INPUT_TAG =~ ^v[0-9A-Za-z.+-]+$ ]]; then
+            tag=$INPUT_TAG publish=false
+            if [ "$INPUT_PUBLISH" = true ]; then publish=true; fi
+          elif [ -n "$INPUT_TAG" ] && [ "$INPUT_PUBLISH" = true ]; then
+            echo "not a version tag: $INPUT_TAG; only a tag publishes" >&2; exit 1
+          else
+            # A branch, or none: a dry run of it, or of the branch the run is on.
+            tag='' publish=false
+            if [ "$INPUT_PUBLISH" = true ]; then echo "no tag given: a dry run, nothing is published"; fi
+          fi
+          ref=${tag:-${INPUT_TAG:-$REF_NAME}}
+          if [ -n "$tag" ] && ! [[ $tag =~ ^v[0-9A-Za-z.+-]+$ ]]; then echo "not a version tag: $tag" >&2; exit 1; fi
+          if ! [[ $ref =~ ^[0-9A-Za-z._/+-]+$ ]]; then echo "not a ref name: $ref" >&2; exit 1; fi
+          printf 'TAG=%s\nREF=%s\nPUBLISH=%s\n' "$tag" "$ref" "$publish" | tee -a "$GITHUB_ENV"
+
+      # Plain git rather than actions/checkout: the Arch image has no node.
+      # Full history, so the checks can tell whether the tag is on main.
+      - name: Sources
+        run: |
+          set -euo pipefail
+          su builder -c 'git clone --branch "$REF" "$SERVER/$REPO.git" ~/owlry'
+          su builder -c 'cd ~/owlry && rustup toolchain install'
+
+      # A tag names the version it releases: v$version of the crate, with its
+      # release notes and changelog entry already in the tagged tree (the
+      # package installs the notes), on main, and with the version the
+      # recipe in aur/owlry carries. A dry run of a branch has no tag to hold
+      # to it.
+      - name: Checks
+        run: |
+          set -euo pipefail
+          version=$(su builder -c 'cd ~/owlry && cargo metadata --no-deps --format-version 1 --locked' |
+            jq -r '.packages[] | select(.name == "owlry") | .version')
+          src=/home/builder/owlry
+          test -f "$src/docs/releases/$version.md" || { echo "docs/releases/$version.md is missing" >&2; exit 1; }
+          grep -q "^## $version " "$src/CHANGELOG.md" || { echo "CHANGELOG.md has no entry for $version" >&2; exit 1; }
+          recipe=$(sed -n 's/^pkgver=//p' "$src/aur/owlry/PKGBUILD")
+          test "$recipe" = "$version" || { echo "aur/owlry/PKGBUILD has pkgver=$recipe, the crate $version" >&2; exit 1; }
+          if [ -z "$TAG" ]; then
+            echo "no tag: building $REF at version $version, without the tag checks"
+          else
+            if [ "$TAG" != "v$version" ]; then
+              echo "tag $TAG is not the crate's version v$version" >&2
+              exit 1
+            fi
+            su builder -c 'cd ~/owlry && git merge-base --is-ancestor HEAD origin/main' ||
+              { echo "tag $TAG is not on main" >&2; exit 1; }
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Quality gate
+        run: su builder -c 'set -euo pipefail; cd ~/owlry && just verify'
+
+      # The source the AUR package builds. The tarball keeps an owlry/ top
+      # directory, which the recipe's build() enters. Its bytes are fixed
+      # here, once: git archive and gzip -n do not embed a time.
+      - name: Tarball
+        run: |
+          set -euo pipefail
+          dist=/home/builder/dist
+          su builder -c "mkdir $dist"
+          su builder -c "cd ~/owlry && git archive --format=tar.gz --prefix=owlry/ -o $dist/owlry-$VERSION.tar.gz HEAD"
+          su builder -c "cd $dist && b2sum owlry-$VERSION.tar.gz > owlry-$VERSION.tar.gz.b2"
+          echo "DIST=$dist" >> "$GITHUB_ENV"
+          echo "ASSET=owlry-$VERSION.tar.gz" >> "$GITHUB_ENV"
+          cat "$dist/owlry-$VERSION.tar.gz.b2"
+
+      - name: Dry run of the release
+        if: env.PUBLISH != 'true'
+        run: |
+          set -euo pipefail
+          echo "dry run: no release is created; it would be ${TAG:-a tag for $REF} as \"owlry $VERSION\" with:"
+          cd "$DIST"
+          ls -l "$ASSET" "$ASSET.b2"
+
+      - name: Release
+        if: env.PUBLISH == 'true'
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          cd "$DIST"
+          api="$SERVER/api/v1/repos/$REPO"
+          auth="Authorization: token $TOKEN"
+          id=$(curl -sf -H "$auth" "$api/releases/tags/$TAG" | jq -r .id || true)
+          if [ -z "$id" ] || [ "$id" = null ]; then
+            jq -n --arg tag "$TAG" --arg name "owlry $VERSION" --rawfile body "/home/builder/owlry/docs/releases/$VERSION.md" \
+              '{tag_name: $tag, name: $name, body: $body}' > release.json
+            id=$(curl -sf -H "$auth" -H 'Content-Type: application/json' -d @release.json "$api/releases" | jq -r .id)
+          fi
+          # A release that already has its tarball keeps it: the AUR's
+          # checksum must match what is published. Re-runs fetch it instead
+          # of uploading a new one.
+          if curl -sf -H "$auth" "$api/releases/$id" | jq -e --arg n "$ASSET" '.assets[] | select(.name == $n)' >/dev/null; then
+            for f in "$ASSET" "$ASSET.b2"; do
+              curl -sfL -o "$f" "$SERVER/$REPO/releases/download/$TAG/$f"
+            done
+            echo "release $TAG already has $ASSET; using it"
+          else
+            for f in "$ASSET" "$ASSET.b2"; do
+              curl -sf -H "$auth" -F "attachment=@$f" "$api/releases/$id/assets?name=$f" >/dev/null
+            done
+          fi
+
+      # The AUR package from the tarball above, before the AUR sees it: the
+      # recipe and its helper files from the tagged tree, the checksums
+      # recomputed (makepkg finds the tarball beside the recipe and does not
+      # download it), then built and tested with makepkg. The depends are
+      # installed above; rustup provides cargo, which the recipe's makedepends
+      # ask for, and the recipe selects the toolchain with RUSTUP_TOOLCHAIN.
+      - name: AUR package
+        run: |
+          set -euo pipefail
+          su builder -c "
+            set -euo pipefail
+            rm -rf ~/pkg && mkdir ~/pkg && cd ~/pkg
+            cp ~/owlry/aur/owlry/PKGBUILD ~/owlry/aur/owlry/owlry.install ~/owlry/aur/owlry/owlry-user-migrate* .
+            cp \"$DIST/$ASSET\" .
+            sed -i 's/^pkgrel=.*/pkgrel=1/' PKGBUILD
+            updpkgsums
+            makepkg --force
+            makepkg --printsrcinfo > .SRCINFO
+            namcap PKGBUILD *.pkg.tar.zst || true"
+          cat /home/builder/pkg/.SRCINFO
+
+      # Also in a dry run, up to the push: the clone proves the key.
+      - name: Bump owlry on the AUR
+        env:
+          AUR_SSH_KEY: ${{ secrets.VIKINGOWL_AUR_SSH_KEY }}
+          GIT_NAME: ${{ vars.AUR_GIT_NAME }}
+          GIT_EMAIL: ${{ vars.AUR_GIT_EMAIL }}
+        run: |
+          set -euo pipefail
+          if [ -z "$AUR_SSH_KEY" ]; then echo "no VIKINGOWL_AUR_SSH_KEY secret; skipping the AUR"; exit 0; fi
+          if [ -z "$GIT_EMAIL" ]; then echo "no AUR_GIT_EMAIL repo variable: the author of the AUR commit" >&2; exit 1; fi
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$AUR_SSH_KEY" > ~/.ssh/aur && chmod 600 ~/.ssh/aur
+          # Which key this is, so a refusal can be told apart from a mangled
+          # secret (a fingerprint reveals nothing secret).
+          fp=$(ssh-keygen -lf ~/.ssh/aur)
+          echo "AUR key: $fp"
+          # Pinned: never trust whatever answers on first use.
+          cat > ~/.ssh/known_hosts <<'KEYS'
+          aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN
+          aur.archlinux.org ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBLMiLrP8pVi5BFX2i3vepSUnpedeiewE5XptnUnau+ZoeUOPkpoCgZZuYfpaIQfhhJJI5qgnjJmr4hyJbe/zxow=
+          KEYS
+          sed -i 's/^ *//' ~/.ssh/known_hosts
+          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/aur -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
+          if ! git clone ssh://aur@aur.archlinux.org/owlry.git aur 2> clone.err; then
+            cat clone.err >&2
+            if grep -q 'Permission denied (publickey)' clone.err; then
+              echo "::error::the AUR refused the key $fp; compare it with the key on the AUR account" >&2
+            fi
+            exit 1
+          fi
+          cat clone.err
+          # The recipe built above, with its helper files and .SRCINFO.
+          find aur -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -a /home/builder/pkg/PKGBUILD /home/builder/pkg/.SRCINFO /home/builder/pkg/owlry.install \
+             /home/builder/pkg/owlry-user-migrate* aur/
+          cd aur
+          git config --global --add safe.directory "$PWD"
+          git config user.name "${GIT_NAME:-vikingowl}"
+          git config user.email "$GIT_EMAIL"
+          git add -A
+          git diff --cached --quiet && { echo "AUR already at $VERSION"; exit 0; }
+          git commit -q -m "upgpkg: owlry $VERSION-1"
+          git show --stat HEAD
+          cat PKGBUILD
+          if [ "$PUBLISH" != true ]; then echo "dry run: not pushed"; exit 0; fi
+          # The AUR takes master only.
+          git push origin HEAD:master
