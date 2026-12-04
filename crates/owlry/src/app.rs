@@ -14,10 +14,7 @@ use std::rc::Rc;
 
 const APP_ID: &str = "org.owlry.launcher";
 
-/// Process-start timestamp, set once at the top of `main()`. Lets `on_activate`
-/// measure the pre-activate gap (GApplication/GTK/Wayland/D-Bus init) that the
-/// `t0`-relative deltas below cannot see. Enable with RUST_LOG=debug.
-pub static BOOT: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+use crate::ui::BOOT;
 
 pub struct OwlryApp {
     app: Application,

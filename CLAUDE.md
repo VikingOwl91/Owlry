@@ -71,7 +71,8 @@ There is no `crates/owlry-core`, `owlry-plugin-api`, `owlry-lua`, or `owlry-rune
 
 ```bash
 # Default features (minimal). App/cmd/calc/conv/power/dmenu are CORE — always
-# compiled, not feature-gated. `default = ["systemd"]` is the only opt-in.
+# compiled, not feature-gated. `default = ["systemd", "gtk-ui"]`; `gtk-ui` is
+# the GTK client, so --no-default-features builds the daemon and CLI only.
 cargo build
 
 # Full features (matches AUR build) — includes lua + every optional provider

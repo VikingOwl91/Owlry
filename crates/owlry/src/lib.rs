@@ -4,6 +4,7 @@
 //! all live here. The binary entry point in `main.rs` selects between UI
 //! launch (default) and daemon mode (`-d` / `--daemon`).
 
+#[cfg(feature = "gtk-ui")]
 pub mod app;
 pub mod application_watcher;
 pub mod backend;
