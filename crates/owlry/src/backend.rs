@@ -8,8 +8,9 @@ use crate::config::Config;
 use crate::data::FrecencyStore;
 use crate::filter::ProviderFilter;
 use crate::ipc::{ProviderDesc, ResultItem};
+use crate::providers::{DmenuProvider, Provider};
 use crate::providers::{ItemActivation, LaunchItem, ProviderManager, ProviderType};
-use log::warn;
+use log::{info, warn};
 use std::sync::{Arc, Mutex};
 
 /// Parameters needed to run a search query on a background thread.
@@ -104,6 +105,65 @@ pub enum SearchBackend {
 }
 
 impl SearchBackend {
+    /// The backend a UI launch searches: a local dmenu provider when stdin
+    /// carries dmenu input, else the daemon (started if needed), else the
+    /// built-in providers locally. Shared by every frontend.
+    pub fn for_launch(config: &Config) -> SearchBackend {
+        // Build backend based on mode
+        let dmenu_mode = DmenuProvider::has_stdin_data();
+
+        if dmenu_mode {
+            // dmenu mode: local ProviderManager, no daemon
+            let mut dmenu = DmenuProvider::new();
+            dmenu.enable();
+            let core_providers: Vec<Box<dyn Provider>> = vec![Box::new(dmenu)];
+            let provider_manager = ProviderManager::new(core_providers, Vec::new());
+            let frecency = FrecencyStore::with_config(config.providers.frecency_prune_config());
+
+            SearchBackend::Local {
+                providers: Box::new(provider_manager),
+                frecency,
+            }
+        } else {
+            // Normal mode: connect to daemon via IPC
+            match CoreClient::connect_or_start() {
+                Ok(client) => {
+                    info!("Connected to owlry-core daemon");
+                    SearchBackend::Daemon(DaemonHandle::new(client))
+                }
+                Err(e) => {
+                    warn!(
+                        "Failed to connect to daemon ({}), falling back to local providers",
+                        e
+                    );
+                    Self::local_fallback(config)
+                }
+            }
+        }
+    }
+
+    /// Create a local backend as fallback when daemon is unavailable.
+    ///
+    /// Only built-in providers run locally — dmenu mode is the typical use case.
+    /// All other providers belong to the daemon (Phase 1 keeps the daemon as the
+    /// primary path).
+    fn local_fallback(config: &Config) -> SearchBackend {
+        use crate::providers::{ApplicationProvider, CommandProvider};
+
+        let core_providers: Vec<Box<dyn Provider>> = vec![
+            Box::new(ApplicationProvider::new()),
+            Box::new(CommandProvider::new()),
+        ];
+
+        let provider_manager = ProviderManager::new(core_providers, Vec::new());
+        let frecency = FrecencyStore::with_config(config.providers.frecency_prune_config());
+
+        SearchBackend::Local {
+            providers: Box::new(provider_manager),
+            frecency,
+        }
+    }
+
     /// Build the modes parameter from a ProviderFilter.
     /// When accept_all, returns None so the daemon doesn't restrict to a specific set
     /// (otherwise dynamically loaded plugin types would be filtered out).

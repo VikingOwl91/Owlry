@@ -16,6 +16,7 @@ pub mod data;
 pub mod filter;
 pub mod ipc;
 pub mod ipc_auth;
+pub mod launch;
 #[cfg(feature = "lua")]
 pub mod lua;
 pub mod notify;

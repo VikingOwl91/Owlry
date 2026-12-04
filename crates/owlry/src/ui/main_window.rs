@@ -2,9 +2,10 @@ use crate::backend::SearchBackend;
 use crate::config::Config;
 use crate::filter::ProviderFilter;
 use crate::ipc::ProviderDesc;
+use crate::launch::OpenWithContext;
 use crate::providers::{LaunchItem, ProviderType};
 use crate::ui::ResultRow;
-use crate::ui::provider_meta;
+use crate::ui::labels;
 use gtk4::prelude::*;
 use gtk4::{
     Application, ApplicationWindow, Box as GtkBox, Entry, Label, ListBox, Orientation,
@@ -14,20 +15,12 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-mod launch;
 mod navigation;
+mod open_with;
 mod results;
 mod signals;
 
 use results::LazyLoadState;
-
-/// Context for an active "Open with…" application picker: the file being
-/// opened and its resolved MIME type (used when persisting a default).
-#[derive(Debug, Clone)]
-struct OpenWithContext {
-    path: String,
-    mime: String,
-}
 
 /// Tracks submenu state for services that have action submenus
 #[derive(Debug, Clone, Default)]
@@ -150,7 +143,7 @@ impl MainWindow {
         let provider_descs = Rc::new(provider_descs);
 
         // Update mode label with resolved plugin name (if applicable)
-        mode_label.set_label(&Self::mode_display_name(&filter.borrow(), &provider_descs));
+        mode_label.set_label(&labels::mode_name(&filter.borrow(), &provider_descs));
 
         // Create toggle buttons for each enabled provider
         let filter_buttons =
@@ -163,7 +156,7 @@ impl MainWindow {
         // Search entry with dynamic placeholder (or custom prompt if provided)
         let placeholder = custom_prompt
             .clone()
-            .unwrap_or_else(|| Self::build_placeholder(&filter.borrow(), &provider_descs));
+            .unwrap_or_else(|| labels::placeholder(&filter.borrow(), &provider_descs));
         let search_entry = Entry::builder()
             .placeholder_text(&placeholder)
             .hexpand(true)
@@ -194,7 +187,7 @@ impl MainWindow {
         hints_box.add_css_class("owlry-hints");
 
         let hints_label = Label::builder()
-            .label(Self::build_hints(&cfg.providers))
+            .label(labels::hints(&cfg.providers))
             .halign(gtk4::Align::Center)
             .hexpand(true)
             .build();
@@ -292,25 +285,8 @@ impl MainWindow {
                 }
             };
 
-            let meta = Self::provider_meta(&provider_type, descs);
-            // Show number hint in the label for first 9 tabs (using superscript)
-            let label = if idx < 9 {
-                let superscript = match idx + 1 {
-                    1 => "¹",
-                    2 => "²",
-                    3 => "³",
-                    4 => "⁴",
-                    5 => "⁵",
-                    6 => "⁶",
-                    7 => "⁷",
-                    8 => "⁸",
-                    9 => "⁹",
-                    _ => "",
-                };
-                format!("{}{}", meta.tab_label, superscript)
-            } else {
-                meta.tab_label.clone()
-            };
+            let meta = labels::meta(&provider_type, descs);
+            let label = labels::tab_label(idx, &meta);
             let shortcut = format!("Ctrl+{}", idx + 1);
 
             let button = ToggleButton::builder()
@@ -327,66 +303,6 @@ impl MainWindow {
         }
 
         buttons
-    }
-
-    /// Get the mode display name, resolving plugin names via IPC metadata.
-    fn mode_display_name(filter: &ProviderFilter, descs: &HashMap<String, ProviderDesc>) -> String {
-        let base = filter.mode_display_name();
-        // "Plugin" is the generic fallback — resolve it to the actual name
-        if base == "Plugin" {
-            let enabled = filter.enabled_providers();
-            if enabled.len() == 1
-                && let ProviderType::Plugin(_) = &enabled[0]
-            {
-                return Self::provider_meta(&enabled[0], descs).tab_label;
-            }
-        }
-        base.to_string()
-    }
-
-    /// Resolve display metadata for a provider, checking IPC data first.
-    fn provider_meta(
-        provider: &ProviderType,
-        descs: &HashMap<String, ProviderDesc>,
-    ) -> provider_meta::ProviderMeta {
-        let type_id = provider.to_string();
-        let desc = descs.get(&type_id);
-        provider_meta::resolve(provider, desc)
-    }
-
-    fn build_placeholder(filter: &ProviderFilter, descs: &HashMap<String, ProviderDesc>) -> String {
-        let active: Vec<String> = filter
-            .enabled_providers()
-            .iter()
-            .map(|p| Self::provider_meta(p, descs).search_noun)
-            .collect();
-
-        format!("Search {}...", active.join(", "))
-    }
-
-    /// Build hints string for the status bar based on enabled built-in providers.
-    /// Plugin trigger hints (? web, / files, etc.) are not included here since
-    /// plugin availability is not tracked in ProvidersConfig.
-    fn build_hints(config: &crate::config::ProvidersConfig) -> String {
-        let mut parts: Vec<String> = vec![
-            "Tab: cycle".to_string(),
-            "↑↓: nav".to_string(),
-            "Enter: launch".to_string(),
-            "→: actions".to_string(),
-            "Esc: close".to_string(),
-        ];
-
-        if config.calculator {
-            parts.push("= calc".to_string());
-        }
-        if config.converter {
-            parts.push("> conv".to_string());
-        }
-        if config.power {
-            parts.push(":power".to_string());
-        }
-
-        parts.join("  ")
     }
 }
 

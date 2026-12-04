@@ -1,18 +1,14 @@
 use crate::backend::SearchBackend;
 use crate::cli::CliArgs;
-use crate::client::CoreClient;
 use crate::config::Config;
-use crate::data::FrecencyStore;
 use crate::filter::ProviderFilter;
 use crate::paths;
-use crate::providers::DmenuProvider;
-use crate::providers::{Provider, ProviderManager, ProviderType};
 use crate::theme;
 use crate::ui::MainWindow;
 use gtk4::prelude::*;
 use gtk4::{Application, CssProvider, gio};
 use gtk4_layer_shell::{Edge, Layer, LayerShell};
-use log::{debug, info, warn};
+use log::{debug, info};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -67,77 +63,13 @@ impl OwlryApp {
         let config = Rc::new(RefCell::new(Config::load_or_default()));
         debug!("startup: config loaded +{:.1?}", t0.elapsed());
 
-        // Build backend based on mode
-        let dmenu_mode = DmenuProvider::has_stdin_data();
-
-        let backend = if dmenu_mode {
-            // dmenu mode: local ProviderManager, no daemon
-            let mut dmenu = DmenuProvider::new();
-            dmenu.enable();
-            let core_providers: Vec<Box<dyn Provider>> = vec![Box::new(dmenu)];
-            let provider_manager = ProviderManager::new(core_providers, Vec::new());
-            let frecency =
-                FrecencyStore::with_config(config.borrow().providers.frecency_prune_config());
-
-            SearchBackend::Local {
-                providers: Box::new(provider_manager),
-                frecency,
-            }
-        } else {
-            // Normal mode: connect to daemon via IPC
-            match CoreClient::connect_or_start() {
-                Ok(client) => {
-                    info!("Connected to owlry-core daemon");
-                    SearchBackend::Daemon(crate::backend::DaemonHandle::new(client))
-                }
-                Err(e) => {
-                    warn!(
-                        "Failed to connect to daemon ({}), falling back to local providers",
-                        e
-                    );
-                    Self::create_local_backend(&config.borrow())
-                }
-            }
-        };
+        let backend = SearchBackend::for_launch(&config.borrow());
 
         debug!("startup: backend ready +{:.1?}", t0.elapsed());
 
         let backend = Rc::new(RefCell::new(backend));
 
-        // Create filter from CLI args, profile, and config
-        let resolved_modes = resolve_modes(args, &config.borrow());
-        let show_all_tab = resolved_modes.as_ref().map(|(_, s)| *s).unwrap_or(true);
-        let filter = if let Some((modes, _)) = resolved_modes {
-            // CLI --mode or --profile specified explicit modes
-            let provider_types: Vec<ProviderType> = modes
-                .iter()
-                .map(|s| ProviderFilter::mode_string_to_provider_type(s))
-                .collect();
-            let tabs = &config.borrow().general.tabs.clone();
-            if provider_types.len() == 1 {
-                ProviderFilter::new(
-                    Some(provider_types[0].clone()),
-                    None,
-                    &config.borrow().providers,
-                    tabs,
-                )
-            } else {
-                ProviderFilter::new(None, Some(provider_types), &config.borrow().providers, tabs)
-            }
-        } else {
-            let tabs = config.borrow().general.tabs.clone();
-            ProviderFilter::new(None, None, &config.borrow().providers, &tabs)
-        };
-
-        // A picker profile opens on its first tab rather than the mixed view
-        // it was configured to drop.
-        let mut filter = filter;
-        if !show_all_tab {
-            filter.hide_all_tab();
-            if let Some(first) = filter.enabled_providers().first().cloned() {
-                filter.set_single_mode(first);
-            }
-        }
+        let filter = ProviderFilter::for_launch(args, &config.borrow());
         let filter = Rc::new(RefCell::new(filter));
         debug!("startup: filter built +{:.1?}", t0.elapsed());
 
@@ -193,28 +125,6 @@ impl OwlryApp {
         // Populate results AFTER present() so the window appears immediately
         window.schedule_initial_results();
         debug!("startup: scheduled initial results +{:.1?}", t0.elapsed());
-    }
-
-    /// Create a local backend as fallback when daemon is unavailable.
-    ///
-    /// Only built-in providers run locally — dmenu mode is the typical use case.
-    /// All other providers belong to the daemon (Phase 1 keeps the daemon as the
-    /// primary path).
-    fn create_local_backend(config: &Config) -> SearchBackend {
-        use crate::providers::{ApplicationProvider, CommandProvider};
-
-        let core_providers: Vec<Box<dyn Provider>> = vec![
-            Box::new(ApplicationProvider::new()),
-            Box::new(CommandProvider::new()),
-        ];
-
-        let provider_manager = ProviderManager::new(core_providers, Vec::new());
-        let frecency = FrecencyStore::with_config(config.providers.frecency_prune_config());
-
-        SearchBackend::Local {
-            providers: Box::new(provider_manager),
-            frecency,
-        }
     }
 
     fn setup_icon_theme() {
@@ -305,25 +215,4 @@ impl OwlryApp {
         );
         debug!("Injected config CSS variables");
     }
-}
-
-/// Resolve which modes to enable based on CLI args and config profiles,
-/// along with whether the launch keeps the mixed "All" view in its tab cycle.
-///
-/// Priority: `--mode` > `--profile` > default (all providers from config).
-/// Returns `None` when no explicit mode selection was made. Only a profile can
-/// drop the All view; `--mode` is single-provider anyway and a bare
-/// `--providers` keeps the default behaviour.
-fn resolve_modes(args: &CliArgs, config: &Config) -> Option<(Vec<String>, bool)> {
-    if let Some(ref mode) = args.mode {
-        return Some((vec![mode.to_string()], true));
-    }
-    if let Some(ref profile_name) = args.profile {
-        if let Some(profile) = config.profiles.get(profile_name) {
-            return Some((profile.modes.clone(), profile.show_all_tab));
-        }
-        eprintln!("Unknown profile: {}", profile_name);
-        std::process::exit(1);
-    }
-    None
 }
