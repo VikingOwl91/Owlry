@@ -1,6 +1,6 @@
 # Dependency audit notes
 
-Last reviewed: 2026-11-20.
+Last reviewed: 2026-12-04.
 
 `just audit` runs `cargo audit --deny warnings`. Exceptions live in
 `.cargo/audit.toml` and are limited to exact advisory IDs.
@@ -13,6 +13,10 @@ Last reviewed: 2026-11-20.
 | RUSTSEC-2026-0370 | zvariant 5.14.0 | unmaintained | Exception until notify-rust uses zbus 6. |
 | RUSTSEC-2026-0371 | zbus_names 4.3.4 | unmaintained | Exception until notify-rust uses zbus 6. |
 | RUSTSEC-2026-0372 | zvariant_derive 5.14.0 | unmaintained | Exception until notify-rust uses zbus 6. |
+| RUSTSEC-2026-0592 | url 2.5.8 | vulnerability | Fixed by locking url 2.5.9. |
+| RUSTSEC-2026-0486 | rustix 1.1.4 | unsound | Fixed by locking rustix 1.1.6. |
+| (yanked) | async-executor 1.14.0, pin-project-lite 0.2.17 | yanked | Fixed by locking async-executor 1.14.1 and pin-project-lite 0.2.19. |
+| RUSTSEC-2026-0543 | chrono 0.4.45 | unmaintained | Exception. Direct dependency for the frecency timestamps, no patched release; replacing it changes `frecency.json`. |
 
 ## Upstream chain
 
