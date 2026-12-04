@@ -16,6 +16,12 @@
 # owlry to zbus 6. Remove these exceptions when neither path pulls in the
 # zbus 5.x crates anymore.
 #
+# RUSTSEC-2026-0543 (chrono, unmaintained) is a direct dependency, used for the
+# timestamps in the frecency store (data/frecency.rs, providers/mod.rs) and
+# serialised into frecency.json. No patched release exists; moving to another
+# time crate changes that file format and is its own change. Remove the
+# exception when chrono is replaced or the advisory is withdrawn.
+#
 # RUSTSEC-2026-0386 (tokio) is fixed by the lockfile update to tokio 1.53.3
 # and must not be listed here.
 [advisories]
@@ -23,4 +29,5 @@ ignore = [
     "RUSTSEC-2026-0370", # zvariant: merged into zbus 6.0.0
     "RUSTSEC-2026-0371", # zbus_names: merged into zbus 6.0.0
     "RUSTSEC-2026-0372", # zvariant_derive: merged into zbus 6.0.0
+    "RUSTSEC-2026-0543", # chrono: unmaintained, direct dep, no patched release
 ]

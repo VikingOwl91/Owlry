@@ -6,6 +6,16 @@ use std::thread;
 use owlry::ipc::{Request, Response};
 use owlry::server::Server;
 
+/// A temp directory that is 0700 whatever the umask: the socket parent check
+/// rejects a group- or world-writable directory, and a 0o777 default under
+/// umask 000 (the CI container's) would fail every bind.
+fn private_tempdir() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir()
+        .unwrap()
+}
+
 /// Helper: send a JSON request line and read the JSON response line.
 fn roundtrip(stream: &mut UnixStream, request: &Request) -> Response {
     let mut line = serde_json::to_string(request).unwrap();
@@ -20,7 +30,7 @@ fn roundtrip(stream: &mut UnixStream, request: &Request) -> Response {
 }
 
 fn run_refresh_cli(provider: &str) -> Output {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_tempdir();
     let sock = dir.path().join("owlry-test.sock");
     let server = Server::bind(&sock).unwrap();
     let handle = thread::spawn(move || server.handle_one_for_testing().unwrap());
@@ -37,7 +47,7 @@ fn run_refresh_cli(provider: &str) -> Output {
 
 #[test]
 fn test_server_responds_to_providers_request() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_tempdir();
     let sock = dir.path().join("owlry-test.sock");
 
     let server = Server::bind(&sock).unwrap();
@@ -72,7 +82,7 @@ fn test_server_responds_to_providers_request() {
 
 #[test]
 fn test_server_handles_launch_request() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_tempdir();
     let sock = dir.path().join("owlry-test.sock");
 
     let server = Server::bind(&sock).unwrap();
@@ -96,7 +106,7 @@ fn test_server_handles_launch_request() {
 
 #[test]
 fn test_server_handles_query_request() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_tempdir();
     let sock = dir.path().join("owlry-test.sock");
 
     let server = Server::bind(&sock).unwrap();
@@ -131,7 +141,7 @@ fn test_server_handles_query_request() {
 
 #[test]
 fn test_server_handles_toggle_request() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_tempdir();
     let sock = dir.path().join("owlry-test.sock");
 
     let server = Server::bind(&sock).unwrap();
@@ -151,7 +161,7 @@ fn test_server_handles_toggle_request() {
 
 #[test]
 fn test_server_handles_refresh_request() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_tempdir();
     let sock = dir.path().join("owlry-test.sock");
 
     let server = Server::bind(&sock).unwrap();
@@ -221,7 +231,7 @@ fn test_refresh_cli_rejects_unknown_provider() {
 
 #[test]
 fn test_server_handles_submenu_for_unknown_plugin() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_tempdir();
     let sock = dir.path().join("owlry-test.sock");
 
     let server = Server::bind(&sock).unwrap();
@@ -256,7 +266,7 @@ fn test_server_handles_submenu_for_unknown_plugin() {
 
 #[test]
 fn test_server_handles_multiple_requests_per_connection() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_tempdir();
     let sock = dir.path().join("owlry-test.sock");
 
     let server = Server::bind(&sock).unwrap();
@@ -281,7 +291,7 @@ fn test_server_handles_multiple_requests_per_connection() {
 
 #[test]
 fn test_server_cleans_up_stale_socket() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_tempdir();
     let sock = dir.path().join("owlry-test.sock");
 
     // Create a stale socket file
