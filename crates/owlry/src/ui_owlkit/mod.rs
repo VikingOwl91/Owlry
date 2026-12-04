@@ -18,19 +18,16 @@ use crate::config::Config;
 /// Opens the window and runs it until it closes; the process's exit code.
 pub fn run(args: CliArgs) -> i32 {
     let config = Config::load_or_default();
-    // The icon theme from the GTK settings files, as GTK reads it; no
-    // gsettings spawn on the way to the first frame.
-    let config_home = std::env::var_os("XDG_CONFIG_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".config")))
-        .unwrap_or_default();
-    let (mut theme, source) = owlkit::icons::detect(None, None, &config_home);
-    if source == "default" {
+    // The icon theme as the other owl apps find it: gsettings, then GTK's
+    // settings.ini.
+    let (mut icons, found) = owlkit::icons::resolve(None);
+    if found.source == "default" {
         // GTK's own fallback: Adwaita carries the symbolic icons owlry asks for.
-        theme = "Adwaita".into();
+        icons = owlkit::icons::Icons::new(owlkit::icons::Dirs::from_env(), "Adwaita");
+        log::info!("icon theme Adwaita (none set)");
+    } else {
+        log::info!("icon theme {} (from {})", found.name, found.source);
     }
-    log::info!("icon theme {theme} (from {source})");
-    let icons = owlkit::icons::Icons::new(owlkit::icons::Dirs::from_env(), &theme);
     let painter = draw::Painter::load(icons);
     let model = model::Model::new(&args, config);
     match window::run(model, painter) {
