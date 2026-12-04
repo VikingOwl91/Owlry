@@ -10,6 +10,10 @@
 //! - `query=<text>`: the first frame painted after the results for the entry
 //!   text `<text>` were placed in the list (the typing path).
 //!
+//! `OWLRY_BENCH_FULL_REPAINT` (any value) makes a client that repaints in
+//! parts repaint the whole frame every time, so `scripts/bench-client
+//! --pixel-check` can compare the two.
+//!
 //! Never part of `full`: release builds compile none of this.
 
 use std::sync::OnceLock;
@@ -36,6 +40,12 @@ fn exit_point() -> Option<&'static ExitPoint> {
     POINT
         .get_or_init(|| parse(&std::env::var("OWLRY_BENCH_EXIT").ok()?))
         .as_ref()
+}
+
+/// Whether every frame is to be repainted whole.
+pub fn full_repaint() -> bool {
+    static FULL: OnceLock<bool> = OnceLock::new();
+    *FULL.get_or_init(|| std::env::var_os("OWLRY_BENCH_FULL_REPAINT").is_some())
 }
 
 static RESULTS_SHOWN: AtomicBool = AtomicBool::new(false);

@@ -205,6 +205,10 @@ impl App {
         let (w, h) = self.scale.buffer_size(self.size);
         let s = self.scale.factor();
         let look = self.model.look();
+        #[cfg(feature = "bench-exit")]
+        if crate::bench::full_repaint() {
+            self.kept = None;
+        }
         // All of a new size or scale; else the bands of the parts that changed.
         let bands = match &self.kept {
             Some(k) if (k.pixmap.width(), k.pixmap.height()) == (w, h) && k.scale == self.scale => {
