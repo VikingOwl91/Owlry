@@ -65,6 +65,8 @@ impl MainWindow {
             let mut lazy = lazy_state.borrow_mut();
             lazy.all_results = results;
             lazy.displayed_count = initial_count;
+            #[cfg(feature = "bench-exit")]
+            crate::bench::results_shown("");
         });
     }
 

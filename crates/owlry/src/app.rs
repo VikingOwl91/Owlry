@@ -108,11 +108,23 @@ impl OwlryApp {
         // GPU cost that happens after present() returns.
         {
             let t0_map = t0;
-            window.connect_map(move |_| {
+            window.connect_map(move |_w| {
                 debug!(
                     "startup: window mapped (first paint) +{:.1?}",
                     t0_map.elapsed()
                 );
+                // Benchmark exit point: leave after the chosen frame was
+                // painted, its commit flushed to the compositor.
+                #[cfg(feature = "bench-exit")]
+                if let Some(clock) = _w.frame_clock() {
+                    let display = WidgetExt::display(_w);
+                    clock.connect_after_paint(move |_| {
+                        if crate::bench::should_exit_after_paint() {
+                            display.flush();
+                            std::process::exit(0);
+                        }
+                    });
+                }
             });
         }
 

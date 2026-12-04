@@ -104,6 +104,10 @@ gtk-ui = ["dep:gtk4", "dep:gtk4-layer-shell", "dep:glib-build-tools"]
 # Enable verbose debug logging (for development/testing builds)
 dev-logging = []
 
+# Dev-only: exit the UI after a chosen painted frame ($OWLRY_BENCH_EXIT), so
+# `perf stat` can count a client run end to end. Never part of `full`.
+bench-exit = []
+
 # Optional providers (compiled in when enabled).
 # The AUR PKGBUILD builds with --features "full" to ship everything.
 clipboard = []

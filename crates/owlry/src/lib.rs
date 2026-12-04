@@ -8,6 +8,8 @@
 pub mod app;
 pub mod application_watcher;
 pub mod backend;
+#[cfg(feature = "bench-exit")]
+pub mod bench;
 pub mod cli;
 pub mod client;
 pub mod command_line;
