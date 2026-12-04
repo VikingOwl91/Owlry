@@ -75,21 +75,31 @@ or synthetic UI images.
 
 ## Packaging
 
-The AUR package lives in `aur/owlry/` and has its own git repository. The
-maintainer workflow is:
+The AUR recipe lives in `aur/owlry/`. Releases are cut by CI: pushing a
+`v<version>` tag starts `.gitea/workflows/release.yml`, which runs the quality
+gate, builds `owlry-<version>.tar.gz` from the tag, attaches it to the Gitea
+release (body: `docs/releases/<version>.md`), builds the package from it with
+makepkg, and pushes the recipe to the AUR.
 
 ```bash
-just bump <version>       # version, Cargo.lock, man page; commits
-just tag                  # annotated owlry-v<version> tag
-just push-tags
-just aur-update           # source URL, b2sum, .SRCINFO
-just aur-commit "chore(aur): update owlry to <version>"
-just aur-publish          # commit and push the AUR repository
+# commit the CHANGELOG entry and docs/releases/<version>.md first
+just release-owlry <version>   # bump, tag v<version>, push; CI does the rest
 ```
 
-`just aur-update` downloads the published tag tarball, so the tag must exist
-on the remote first. Do not publish an AUR update before the matching forge
-release and source archive are available.
+The workflow refuses a tag that is not on `main`, does not match the crate
+version or `pkgver` in `aur/owlry/PKGBUILD`, or lacks the release notes or
+changelog entry. To try a change to the workflow before tagging, run it by
+hand from the Actions tab (`workflow_dispatch`) with `tag` set to `main`: it
+builds and tests everything and proves the AUR key, but publishes nothing.
+
+Repo settings it needs: the secret `VIKINGOWL_AUR_SSH_KEY` and the variable
+`VIKINGOWL_AUR_GIT_EMAIL` (optionally `VIKINGOWL_AUR_GIT_NAME`) for the AUR
+commit author. The release itself uses the run's own token, so no `GITEA_TOKEN` secret exists
+(Gitea refuses secret names starting with `GITEA_` or `GITHUB_`).
+
+Anyone with write access can read the AUR key: a `workflow_dispatch` on a
+branch runs that branch's `release.yml` with the repo's secrets. Keep write
+access to people and sessions you would hand the AUR account to.
 
 ## License
 

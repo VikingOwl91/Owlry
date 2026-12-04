@@ -1,9 +1,18 @@
+# The quality gate (`just verify`: fmt, clippy and tests on both feature axes,
+# cargo audit) on main, on pull requests and on v* tags. The toolchain is the
+# one rust-toolchain.toml pins.
 name: CI
 
 on:
   push:
+    branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   verify:
@@ -11,8 +20,14 @@ jobs:
     container:
       image: archlinux:base-devel
     steps:
+      # nodejs is for actions/checkout. Build and test as a user: as root,
+      # tests that depend on file ownership or on a refused thread
+      # (RLIMIT_NPROC, which root ignores) cannot fail.
       - name: Install system dependencies
-        run: pacman -Syu --noconfirm --needed rustup cargo-audit just gtk4 gtk4-layer-shell nodejs
+        run: |
+          set -euo pipefail
+          pacman -Syu --noconfirm --needed git rustup cargo-audit just gtk4 gtk4-layer-shell nodejs
+          useradd -m builder
 
       - name: Check out repository
         uses: actions/checkout@v4
@@ -22,7 +37,11 @@ jobs:
           CARGO_TERM_COLOR: always
           RUST_BACKTRACE: "1"
         run: |
-          rustup toolchain install
-          rustup show active-toolchain
-          rustc --version
-          just verify
+          chown -R builder "$GITHUB_WORKSPACE"
+          su builder -c '
+            set -euo pipefail
+            cd "$GITHUB_WORKSPACE"
+            rustup toolchain install
+            rustup show active-toolchain
+            rustc --version
+            just verify'
