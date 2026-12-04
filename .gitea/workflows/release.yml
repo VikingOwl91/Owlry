@@ -1,5 +1,7 @@
-# On a v* tag: run the quality gate, build the source tarball, attach it to a
-# release on the forge, build the AUR package from it, and bump owlry on the AUR.
+# On a v* tag: run the quality gate, build the source tarball, build and test
+# the AUR package from it, and only then attach the tarball to a release on the
+# forge and bump owlry on the AUR. A broken recipe stops the run before anything
+# is public.
 # By hand (workflow_dispatch): with a version tag, build that tag, and publish
 # only with `publish`; with a branch as `tag`, or none, build that branch or
 # the one it runs on, a dry run that never publishes. A tag push runs the
@@ -88,17 +90,14 @@ jobs:
       # release notes and changelog entry already in the tagged tree (the
       # package installs the notes), on main, and with the version the
       # recipe in aur/owlry carries. A dry run of a branch has no tag to hold
-      # to it.
+      # to it, so none of these apply (a branch between `just bump` and its
+      # notes can still be tried).
       - name: Checks
         run: |
           set -euo pipefail
           version=$(su builder -c 'cd ~/owlry && cargo metadata --no-deps --format-version 1 --locked' |
             jq -r '.packages[] | select(.name == "owlry") | .version')
           src=/home/builder/owlry
-          test -f "$src/docs/releases/$version.md" || { echo "docs/releases/$version.md is missing" >&2; exit 1; }
-          grep -q "^## $version " "$src/CHANGELOG.md" || { echo "CHANGELOG.md has no entry for $version" >&2; exit 1; }
-          recipe=$(sed -n 's/^pkgver=//p' "$src/aur/owlry/PKGBUILD")
-          test "$recipe" = "$version" || { echo "aur/owlry/PKGBUILD has pkgver=$recipe, the crate $version" >&2; exit 1; }
           if [ -z "$TAG" ]; then
             echo "no tag: building $REF at version $version, without the tag checks"
           else
@@ -108,6 +107,10 @@ jobs:
             fi
             su builder -c 'cd ~/owlry && git merge-base --is-ancestor HEAD origin/main' ||
               { echo "tag $TAG is not on main" >&2; exit 1; }
+            test -f "$src/docs/releases/$version.md" || { echo "docs/releases/$version.md is missing" >&2; exit 1; }
+            grep -q "^## $version " "$src/CHANGELOG.md" || { echo "CHANGELOG.md has no entry for $version" >&2; exit 1; }
+            recipe=$(sed -n 's/^pkgver=//p' "$src/aur/owlry/PKGBUILD")
+            test "$recipe" = "$version" || { echo "aur/owlry/PKGBUILD has pkgver=$recipe, the crate $version" >&2; exit 1; }
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
 
@@ -128,44 +131,29 @@ jobs:
           echo "ASSET=owlry-$VERSION.tar.gz" >> "$GITHUB_ENV"
           cat "$dist/owlry-$VERSION.tar.gz.b2"
 
-      - name: Dry run of the release
-        if: env.PUBLISH != 'true'
-        run: |
-          set -euo pipefail
-          echo "dry run: no release is created; it would be ${TAG:-a tag for $REF} as \"owlry $VERSION\" with:"
-          cd "$DIST"
-          ls -l "$ASSET" "$ASSET.b2"
-
-      - name: Release
+      # A release that already has its tarball keeps it: the AUR's checksum
+      # must match what is published, and builds are not reproducible by
+      # promise. A re-run of a tag takes the published files over the ones
+      # just built, so the package below is built from what users download.
+      - name: Published tarball
         if: env.PUBLISH == 'true'
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          cd "$DIST"
           api="$SERVER/api/v1/repos/$REPO"
           auth="Authorization: token $TOKEN"
-          id=$(curl -sf -H "$auth" "$api/releases/tags/$TAG" | jq -r .id || true)
-          if [ -z "$id" ] || [ "$id" = null ]; then
-            jq -n --arg tag "$TAG" --arg name "owlry $VERSION" --rawfile body "/home/builder/owlry/docs/releases/$VERSION.md" \
-              '{tag_name: $tag, name: $name, body: $body}' > release.json
-            id=$(curl -sf -H "$auth" -H 'Content-Type: application/json' -d @release.json "$api/releases" | jq -r .id)
-          fi
-          # A release that already has its tarball keeps it: the AUR's
-          # checksum must match what is published. Re-runs fetch it instead
-          # of uploading a new one.
-          if curl -sf -H "$auth" "$api/releases/$id" | jq -e --arg n "$ASSET" '.assets[] | select(.name == $n)' >/dev/null; then
+          if curl -sf -H "$auth" "$api/releases/tags/$TAG" | jq -e --arg n "$ASSET" '.assets[] | select(.name == $n)' >/dev/null; then
+            cd "$DIST"
             for f in "$ASSET" "$ASSET.b2"; do
               curl -sfL -o "$f" "$SERVER/$REPO/releases/download/$TAG/$f"
+              chmod a+r "$f"
             done
+            echo "REUSED=true" >> "$GITHUB_ENV"
             echo "release $TAG already has $ASSET; using it"
-          else
-            for f in "$ASSET" "$ASSET.b2"; do
-              curl -sf -H "$auth" -F "attachment=@$f" "$api/releases/$id/assets?name=$f" >/dev/null
-            done
           fi
 
-      # The AUR package from the tarball above, before the AUR sees it: the
+      # The AUR package from the tarball above, before anything is published: the
       # recipe and its helper files from the tagged tree, the checksums
       # recomputed (makepkg finds the tarball beside the recipe and does not
       # download it), then built and tested with makepkg. The depends are
@@ -185,6 +173,38 @@ jobs:
             makepkg --printsrcinfo > .SRCINFO
             namcap PKGBUILD *.pkg.tar.zst || true"
           cat /home/builder/pkg/.SRCINFO
+
+      - name: Dry run of the release
+        if: env.PUBLISH != 'true'
+        run: |
+          set -euo pipefail
+          echo "dry run: no release is created; it would be ${TAG:-a tag for $REF} as \"owlry $VERSION\" with:"
+          cd "$DIST"
+          ls -l "$ASSET" "$ASSET.b2"
+
+      # Only now that the package built and passed its check(): publish.
+      - name: Release
+        if: env.PUBLISH == 'true'
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          cd "$DIST"
+          api="$SERVER/api/v1/repos/$REPO"
+          auth="Authorization: token $TOKEN"
+          id=$(curl -sf -H "$auth" "$api/releases/tags/$TAG" | jq -r .id || true)
+          if [ -z "$id" ] || [ "$id" = null ]; then
+            jq -n --arg tag "$TAG" --arg name "owlry $VERSION" --rawfile body "/home/builder/owlry/docs/releases/$VERSION.md" \
+              '{tag_name: $tag, name: $name, body: $body}' > release.json
+            id=$(curl -sf -H "$auth" -H 'Content-Type: application/json' -d @release.json "$api/releases" | jq -r .id)
+          fi
+          if [ "${REUSED:-}" = true ]; then
+            echo "the release already has $ASSET; nothing to upload"
+          else
+            for f in "$ASSET" "$ASSET.b2"; do
+              curl -sf -H "$auth" -F "attachment=@$f" "$api/releases/$id/assets?name=$f" >/dev/null
+            done
+          fi
 
       # Also in a dry run, up to the push: the clone proves the key.
       - name: Bump owlry on the AUR

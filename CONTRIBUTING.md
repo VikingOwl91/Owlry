@@ -77,9 +77,10 @@ or synthetic UI images.
 
 The AUR recipe lives in `aur/owlry/`. Releases are cut by CI: pushing a
 `v<version>` tag starts `.gitea/workflows/release.yml`, which runs the quality
-gate, builds `owlry-<version>.tar.gz` from the tag, attaches it to the Gitea
-release (body: `docs/releases/<version>.md`), builds the package from it with
-makepkg, and pushes the recipe to the AUR.
+gate, builds `owlry-<version>.tar.gz` from the tag, builds and tests the
+package from it with makepkg, and only then attaches the tarball to the Gitea
+release (body: `docs/releases/<version>.md`) and pushes the recipe to the AUR.
+A broken recipe therefore stops the run before anything is public.
 
 ```bash
 # commit the CHANGELOG entry and docs/releases/<version>.md first
@@ -96,6 +97,10 @@ Repo settings it needs: the secret `VIKINGOWL_AUR_SSH_KEY` and the variable
 `VIKINGOWL_AUR_GIT_EMAIL` (optionally `VIKINGOWL_AUR_GIT_NAME`) for the AUR
 commit author. The release itself uses the run's own token, so no `GITEA_TOKEN` secret exists
 (Gitea refuses secret names starting with `GITEA_` or `GITHUB_`).
+
+The workflow always sets `pkgrel=1`, and a tag must match the crate version,
+so a packaging-only fix (`pkgrel=2`) cannot go through it. Do not hand-edit the
+AUR repository: the next release overwrites it. Ship a patch release instead.
 
 Anyone with write access can read the AUR key: a `workflow_dispatch` on a
 branch runs that branch's `release.yml` with the repo's secrets. Keep write
