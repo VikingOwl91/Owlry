@@ -9,7 +9,7 @@
 # the bump locally, which proves the key; only publishing pushes.
 #
 # Needs: the secret VIKINGOWL_AUR_SSH_KEY (push to the AUR) and the repo
-# variable AUR_GIT_EMAIL (the author of the AUR commit; AUR_GIT_NAME defaults to
+# variable VIKINGOWL_AUR_GIT_EMAIL (the author of the AUR commit; VIKINGOWL_AUR_GIT_NAME defaults to
 # vikingowl). The release is created with the token Gitea gives each run
 # (secrets.GITHUB_TOKEN); no secret of that kind is set up, and Gitea refuses
 # secret names starting with GITEA_ or GITHUB_.
@@ -190,12 +190,12 @@ jobs:
       - name: Bump owlry on the AUR
         env:
           AUR_SSH_KEY: ${{ secrets.VIKINGOWL_AUR_SSH_KEY }}
-          GIT_NAME: ${{ vars.AUR_GIT_NAME }}
-          GIT_EMAIL: ${{ vars.AUR_GIT_EMAIL }}
+          GIT_NAME: ${{ vars.VIKINGOWL_AUR_GIT_NAME }}
+          GIT_EMAIL: ${{ vars.VIKINGOWL_AUR_GIT_EMAIL }}
         run: |
           set -euo pipefail
           if [ -z "$AUR_SSH_KEY" ]; then echo "no VIKINGOWL_AUR_SSH_KEY secret; skipping the AUR"; exit 0; fi
-          if [ -z "$GIT_EMAIL" ]; then echo "no AUR_GIT_EMAIL repo variable: the author of the AUR commit" >&2; exit 1; fi
+          if [ -z "$GIT_EMAIL" ]; then echo "no VIKINGOWL_AUR_GIT_EMAIL repo variable: the author of the AUR commit" >&2; exit 1; fi
           mkdir -p ~/.ssh && chmod 700 ~/.ssh
           printf '%s\n' "$AUR_SSH_KEY" > ~/.ssh/aur && chmod 600 ~/.ssh/aur
           # Which key this is, so a refusal can be told apart from a mangled

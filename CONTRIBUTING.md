@@ -93,8 +93,8 @@ hand from the Actions tab (`workflow_dispatch`) with `tag` set to `main`: it
 builds and tests everything and proves the AUR key, but publishes nothing.
 
 Repo settings it needs: the secret `VIKINGOWL_AUR_SSH_KEY` and the variable
-`AUR_GIT_EMAIL` (optionally `AUR_GIT_NAME`) for the AUR commit author. The
-release itself uses the run's own token, so no `GITEA_TOKEN` secret exists
+`VIKINGOWL_AUR_GIT_EMAIL` (optionally `VIKINGOWL_AUR_GIT_NAME`) for the AUR
+commit author. The release itself uses the run's own token, so no `GITEA_TOKEN` secret exists
 (Gitea refuses secret names starting with `GITEA_` or `GITHUB_`).
 
 Anyone with write access can read the AUR key: a `workflow_dispatch` on a
