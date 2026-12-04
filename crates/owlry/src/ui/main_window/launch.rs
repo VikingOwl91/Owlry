@@ -1316,7 +1316,19 @@ mod tests {
         let mut child =
             MainWindow::launch_desktop_file(path.to_str().unwrap(), &Config::default()).unwrap();
         // The child PID must be the app itself, not a `gio launch` wrapper.
-        let comm = std::fs::read_to_string(format!("/proc/{}/comm", child.id())).unwrap();
+        // exec releases the spawning parent before the kernel renames the
+        // task, so comm can still hold the test thread's name right after
+        // spawn returns. Wait for the name to settle; a wrapper would keep
+        // its own name and fail the assertion.
+        let comm_path = format!("/proc/{}/comm", child.id());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let comm = loop {
+            let comm = std::fs::read_to_string(&comm_path).unwrap();
+            if comm.trim() == "sleep" || std::time::Instant::now() >= deadline {
+                break comm;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
         assert_eq!(comm.trim(), "sleep");
         let _ = child.kill();
         let _ = child.wait();
