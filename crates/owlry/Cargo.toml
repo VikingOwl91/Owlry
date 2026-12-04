@@ -1,12 +1,12 @@
 [package]
 name = "owlry"
 version = "2.8.2"
-edition = "2024"
-rust-version = "1.90"
+edition.workspace = true
+rust-version.workspace = true
 description = "A lightweight, owl-themed application launcher for Wayland"
 authors = ["Owlibou"]
-license = "GPL-3.0-or-later"
-repository = "https://somegit.dev/Owlibou/owlry"
+license.workspace = true
+repository.workspace = true
 keywords = ["launcher", "wayland", "gtk4", "linux"]
 categories = ["gui"]
 
