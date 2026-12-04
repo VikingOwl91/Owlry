@@ -107,23 +107,30 @@ bump new_version:
     # Keep the man page .TH header in lockstep with the crate version (date + version).
     man="data/owlry.1"
     sed -i "s|^\.TH OWLRY .*|.TH OWLRY 1 \"$(date +%F)\" \"owlry {{new_version}}\" \"User Commands\"|" "$man"
+    # The AUR recipe carries the version too; the release workflow checks it.
+    sed -i 's/^pkgver=.*/pkgver={{new_version}}/' aur/owlry/PKGBUILD
     cargo check -p owlry
     git add "$toml" Cargo.lock "$man"
+    just aur-stage
     git commit -m "chore(owlry): bump version to {{new_version}}"
 
 # === Tagging ===
 
-# Tag the current owlry version as owlry-v<version>.
+# Tag the current owlry version as v<version>. The release workflow builds and
+# publishes from the tag, and the package installs docs/releases/<version>.md,
+# so the notes (and changelog entry) must be committed before tagging.
 tag:
     #!/usr/bin/env bash
     set -euo pipefail
     ver=$(just version)
-    tag="owlry-v$ver"
+    tag="v$ver"
+    git cat-file -e "HEAD:docs/releases/$ver.md" 2>/dev/null || { echo "docs/releases/$ver.md is not committed: commit the release notes before tagging"; exit 1; }
+    git show HEAD:CHANGELOG.md | grep -q "^## $ver " || { echo "CHANGELOG.md has no committed entry for $ver"; exit 1; }
     if git rev-parse "$tag" >/dev/null 2>&1; then
         echo "Tag $tag already exists"
         exit 0
     fi
-    git tag -a "$tag" -m "owlry v$ver"
+    git tag -a "$tag" -m "owlry $ver"
     echo "Created tag $tag"
 
 # Push all local tags upstream.
@@ -132,8 +139,9 @@ push-tags:
 
 # === AUR ===
 #
-# Only one AUR package after the v2 collapse: aur/owlry/. Its subdirectory
-# has its own .git pointing at aur.archlinux.org — see aur-stage below.
+# Only one AUR package after the v2 collapse: aur/owlry/. It holds the recipe
+# the release workflow pushes to the AUR (.gitea/workflows/release.yml). A local
+# embedded .git there may still point at aur.archlinux.org; see aur-stage.
 
 # Stage AUR files into the main repo index, working around the embedded .git
 # that would otherwise make git treat aur/owlry/ as an embedded repo.
@@ -141,7 +149,7 @@ aur-stage:
     #!/usr/bin/env bash
     set -euo pipefail
     dir="aur/owlry"
-    files=("$dir/PKGBUILD" "$dir/.SRCINFO")
+    files=("$dir/PKGBUILD")
     for f in "$dir"/*.install; do
         [ -f "$f" ] && files+=("$f")
     done
@@ -152,50 +160,6 @@ aur-stage:
     else
         git add "${files[@]}"
     fi
-
-# Refresh aur/owlry/PKGBUILD to point at the current Cargo.toml version's
-# tagged source tarball (fetches the tarball to recompute the b2sum) and
-# regenerates .SRCINFO. Requires the tag to be pushed beforehand.
-aur-update:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    aur_dir="aur/owlry"
-    ver=$(just version)
-    tag="owlry-v$ver"
-    url="https://somegit.dev/Owlibou/owlry/archive/$tag.tar.gz"
-
-    echo "Updating aur/owlry/PKGBUILD to $ver (tag: $tag)"
-    sed -i "s/^pkgver=.*/pkgver=$ver/" "$aur_dir/PKGBUILD"
-    sed -i 's/^pkgrel=.*/pkgrel=1/' "$aur_dir/PKGBUILD"
-
-    echo "Fetching tagged tarball and computing b2sum..."
-    hash=$(curl -fsL "$url" | b2sum | cut -d' ' -f1)
-    if [ -z "$hash" ] || [ ${#hash} -lt 64 ]; then
-        echo "Error: failed to download or hash $url"
-        echo "  (Is the tag pushed? Run 'just push-tags' first.)"
-        exit 1
-    fi
-    sed -i "s|^b2sums=.*|b2sums=('$hash')|" "$aur_dir/PKGBUILD"
-
-    (cd "$aur_dir" && makepkg --printsrcinfo > .SRCINFO)
-    echo "aur/owlry/ PKGBUILD updated to $ver."
-
-# Push aur/owlry/ to aur.archlinux.org (via the embedded .git remote).
-aur-publish:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    aur_dir="aur/owlry"
-    [ -d "$aur_dir/.git" ] || {
-        echo "Error: $aur_dir has no AUR git repo. Clone it first:"
-        echo "  cd $aur_dir && git init && git remote add origin ssh://aur@aur.archlinux.org/owlry.git"
-        exit 1
-    }
-    cd "$aur_dir"
-    ver=$(grep '^pkgver=' PKGBUILD | sed 's/pkgver=//')
-    git add -A
-    git commit -m "Update to v$ver" || { echo "Nothing to commit"; exit 0; }
-    git push origin master
-    echo "owlry v$ver published to AUR."
 
 # Show the current AUR PKGBUILD version.
 aur-status:
@@ -220,29 +184,19 @@ aur-commit msg="chore(aur): update PKGBUILD":
 
 # === Release Workflow ===
 
-# Full release pipeline: bump → push → tag → aur-update → aur-commit → aur-publish.
-# Stops between push and tag to give the tagged tarball time to materialise on
-# somegit.dev before fetching it for b2sum.
+# Release: bump, tag and push. CI does the rest: the v<version> tag starts
+# .gitea/workflows/release.yml (gate, source tarball, Gitea release, AUR bump).
+# Commit docs/releases/<version>.md and the CHANGELOG entry before running this:
+# the tag has to contain them, and `just tag` refuses without them.
 release-owlry new_version:
     #!/usr/bin/env bash
     set -euo pipefail
-
     just bump {{new_version}}
-    git push
-
     just tag
-    just push-tags
-
-    echo "Waiting for tag to propagate..."
-    sleep 3
-
-    just aur-update
-    just aur-commit "chore(aur): update owlry to {{new_version}}"
     git push
-
-    just aur-publish
+    just push-tags
     echo
-    echo "owlry v{{new_version}} released and published to AUR."
+    echo "v{{new_version}} pushed; the release workflow publishes it and bumps the AUR."
 
 # === Testing ===
 

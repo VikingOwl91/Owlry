@@ -16,6 +16,7 @@ aur/*/*.tar.zst
 aur/*/*.tar.gz
 aur/*/*.tar.xz
 aur/*/*.pkg.tar.*
+aur/*/.SRCINFO
 
 # Local AUR test build logs
 build-logs/
