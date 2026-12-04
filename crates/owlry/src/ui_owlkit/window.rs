@@ -1,0 +1,630 @@
+//! The Wayland side of the owlkit client: one wlr-layer-shell surface on
+//! the overlay layer, anchored top with the GTK client's size and margin,
+//! holding the keyboard exclusively. Frames are painted on the CPU into
+//! wl_shm, one out at a time. The window setup follows owlpolkit's
+//! `src/window.rs`.
+
+use std::time::Duration;
+
+use owlkit::scale::{self, Fractional, Scale, ScaleHandler, Scaler};
+use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState, FrameCallbackData};
+use smithay_client_toolkit::output::{OutputHandler, OutputState};
+use smithay_client_toolkit::reexports::calloop::futures::Scheduler;
+use smithay_client_toolkit::reexports::calloop::timer::{TimeoutAction, Timer};
+use smithay_client_toolkit::reexports::calloop::{self, EventLoop, LoopHandle, RegistrationToken};
+use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
+use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
+use smithay_client_toolkit::seat::keyboard::{
+    KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers,
+};
+use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
+use smithay_client_toolkit::shell::WaylandSurface;
+use smithay_client_toolkit::shell::wlr_layer::{
+    Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
+    LayerSurfaceConfigure,
+};
+use smithay_client_toolkit::shm::slot::SlotPool;
+use smithay_client_toolkit::shm::{Shm, ShmHandler};
+use smithay_client_toolkit::{delegate_dispatch2, delegate_registry, registry_handlers};
+use wayland_client::globals::registry_queue_init;
+use wayland_client::protocol::{wl_keyboard, wl_output, wl_seat, wl_shm, wl_surface};
+use wayland_client::{Connection, QueueHandle};
+
+use super::draw::{self, Painter};
+use super::model::{After, Cmd, Model};
+use crate::providers::LaunchItem;
+use owlkit::kit::{Key, Mods, Press};
+
+/// The layer surface's namespace, for compositor rules.
+const NAMESPACE: &str = "owlry";
+/// The search waits this long after the last key (the GTK client's).
+const DEBOUNCE: Duration = Duration::from_millis(50);
+/// The panel's distance from the top of the output (the GTK client's).
+const TOP_MARGIN: i32 = 200;
+
+/// A finished daemon query: the field's text it was for, and its results.
+type Answer = Option<(String, Vec<LaunchItem>)>;
+
+struct App {
+    registry: RegistryState,
+    seat_state: SeatState,
+    output_state: OutputState,
+    shm: Shm,
+    pool: SlotPool,
+    format: Option<wl_shm::Format>,
+    conn: Connection,
+    qh: QueueHandle<App>,
+    handle: LoopHandle<'static, App>,
+    keyboards: Vec<(wl_seat::WlSeat, wl_keyboard::WlKeyboard)>,
+    mods: Modifiers,
+    layer: LayerSurface,
+    scaler: Option<Scaler>,
+    scale: Scale,
+    /// Logical size, from the compositor's configure.
+    size: (u32, u32),
+    configured: bool,
+    /// A frame is out and not yet shown: the next waits for its callback.
+    frame_pending: bool,
+    /// Something changed while a frame was out.
+    dirty: bool,
+    painter: Painter,
+    model: Model,
+    queries: Scheduler<Answer>,
+    debounce: Option<RegistrationToken>,
+    /// The exit code, once the window is to close.
+    exit: Option<i32>,
+}
+
+/// Runs the window until it closes, and returns the process's exit code.
+pub fn run(model: Model, painter: Painter) -> Result<i32, String> {
+    let conn = Connection::connect_to_env().map_err(|e| format!("wayland: {e}"))?;
+    let (globals, queue) =
+        registry_queue_init::<App>(&conn).map_err(|e| format!("wayland: {e}"))?;
+    let qh = queue.handle();
+    let mut event_loop: EventLoop<'static, App> =
+        EventLoop::try_new().map_err(|e| format!("event loop: {e}"))?;
+    let handle = event_loop.handle();
+    WaylandSource::new(conn.clone(), queue)
+        .insert(handle.clone())
+        .map_err(|e| format!("wayland source: {e}"))?;
+
+    // The daemon's answers are futures (the backend's oneshot channels),
+    // run on the loop as the GTK client runs them on glib's.
+    let (executor, queries) =
+        calloop::futures::executor::<Answer>().map_err(|e| format!("executor: {e}"))?;
+    handle
+        .insert_source(executor, |answer, _, app: &mut App| {
+            if let Some((raw, items)) = answer
+                && app.model.results_for(&raw, items)
+            {
+                #[cfg(feature = "bench-exit")]
+                crate::bench::results_shown(&raw);
+                app.redraw();
+            }
+        })
+        .map_err(|e| format!("executor: {e}"))?;
+
+    let compositor =
+        CompositorState::bind(&globals, &qh).map_err(|e| format!("wl_compositor: {e}"))?;
+    let layer_shell = LayerShell::bind(&globals, &qh).map_err(|e| format!("layer shell: {e}"))?;
+    let shm = Shm::bind(&globals, &qh).map_err(|e| format!("wl_shm: {e}"))?;
+    let fractional = Fractional::bind(&globals, &qh);
+
+    let surface = compositor.create_surface(&qh);
+    let scaler = fractional.as_ref().map(|f| f.scaler(&surface, &qh));
+    // No output: the compositor puts it on the focused one.
+    let layer =
+        layer_shell.create_layer_surface(&qh, surface, Layer::Overlay, Some(NAMESPACE), None);
+    let appearance = &model.config.appearance;
+    layer.set_anchor(Anchor::TOP);
+    layer.set_margin(TOP_MARGIN, 0, 0, 0);
+    layer.set_size(
+        appearance.width.max(1) as u32,
+        appearance.height.max(1) as u32,
+    );
+    layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+    layer.commit();
+
+    let mut app = App {
+        registry: RegistryState::new(&globals),
+        seat_state: SeatState::new(&globals, &qh),
+        output_state: OutputState::new(&globals, &qh),
+        pool: SlotPool::new(4096, &shm).map_err(|e| format!("shm pool: {e}"))?,
+        shm,
+        format: None,
+        conn,
+        qh,
+        handle,
+        keyboards: Vec::new(),
+        mods: Modifiers::default(),
+        layer,
+        scaler,
+        scale: Scale::ONE,
+        size: (0, 0),
+        configured: false,
+        frame_pending: false,
+        dirty: false,
+        painter,
+        model,
+        queries,
+        debounce: None,
+        exit: None,
+    };
+    // The first results go out with the first frame, while the compositor
+    // answers the surface's first commit.
+    app.model.initial_search();
+    #[cfg(feature = "bench-exit")]
+    crate::bench::results_shown("");
+
+    while app.exit.is_none() {
+        event_loop
+            .dispatch(None, &mut app)
+            .map_err(|e| format!("event loop: {e}"))?;
+    }
+    // The surface goes with the process; what is queued goes first.
+    let _ = app.conn.flush();
+    Ok(app.exit.unwrap_or(0))
+}
+
+impl App {
+    fn redraw(&mut self) {
+        if !self.configured || self.size.0 == 0 || self.size.1 == 0 {
+            return;
+        }
+        if self.frame_pending {
+            self.dirty = true;
+            return;
+        }
+        let (w, h) = self.scale.buffer_size(self.size);
+        let format = *self
+            .format
+            .get_or_insert_with(|| owlkit::frame::format(self.shm.formats()));
+        let Ok((buffer, data)) = self
+            .pool
+            .create_buffer(w as i32, h as i32, w as i32 * 4, format)
+        else {
+            log::warn!("no shm buffer for {w}x{h}");
+            return;
+        };
+        let (painter, model, s) = (&mut self.painter, &mut self.model, self.scale.factor());
+        if owlkit::frame::paint(data, w, h, format, |canvas| {
+            draw::frame(canvas, painter, model, s, (w as f32, h as f32));
+        })
+        .is_none()
+        {
+            return;
+        }
+        let surface = self.layer.wl_surface();
+        scale::apply(surface, self.scaler.as_ref(), self.scale, self.size);
+        surface.damage_buffer(0, 0, w as i32, h as i32);
+        if buffer.attach_to(surface).is_ok() {
+            surface.frame(&self.qh, FrameCallbackData(surface.clone()));
+            self.layer.commit();
+            self.frame_pending = true;
+            #[cfg(feature = "bench-exit")]
+            if crate::bench::should_exit_after_paint() {
+                let _ = self.conn.flush();
+                std::process::exit(0);
+            }
+        }
+    }
+
+    fn after(&mut self, after: After) {
+        match after {
+            After::Same => {}
+            After::Redraw => self.redraw(),
+            After::Search => {
+                self.redraw();
+                self.schedule_search();
+            }
+            After::Close(code) => self.exit = Some(code),
+        }
+    }
+
+    /// Searches the field's text once no key came for [`DEBOUNCE`].
+    fn schedule_search(&mut self) {
+        if let Some(token) = self.debounce.take() {
+            self.handle.remove(token);
+        }
+        let timer =
+            self.handle
+                .insert_source(Timer::from_duration(DEBOUNCE), |_, _, app: &mut App| {
+                    app.debounce = None;
+                    app.search();
+                    TimeoutAction::Drop
+                });
+        match timer {
+            Ok(token) => self.debounce = Some(token),
+            Err(e) => log::warn!("no debounce timer: {e}"),
+        }
+    }
+
+    fn search(&mut self) {
+        let raw = self.model.edit.text().to_owned();
+        let (query, tag) = self.model.parsed_query();
+        let m = &self.model;
+        let rx = m.backend.borrow().query_async(
+            &query,
+            m.config.general.max_results,
+            &m.filter,
+            &m.config,
+            tag.as_deref(),
+        );
+        match rx {
+            Some(rx) => {
+                let ask = async move { rx.await.ok().map(|r| (raw, r.items)) };
+                if let Err(e) = self.queries.schedule(ask) {
+                    log::warn!("query not scheduled: {e}");
+                }
+            }
+            // The local backend (dmenu) answers in place.
+            None => {
+                self.model.search_now();
+                #[cfg(feature = "bench-exit")]
+                crate::bench::results_shown(&raw);
+                self.redraw();
+            }
+        }
+    }
+
+    fn key(&mut self, event: KeyEvent) {
+        if let Some(cmd) = cmd_of(&event, &self.mods) {
+            let after = self.model.key(cmd);
+            self.after(after);
+        }
+    }
+}
+
+/// A key press as the model's command: the field's keys (with Ctrl and
+/// Shift, Ctrl+A/C/X/V and the Copy, Cut and Paste keys) edit; Ctrl+1..9
+/// toggles a tab; the other chords do nothing; Tab cycles; the rest
+/// navigate. Right without Ctrl or Shift opens a result's actions, as in
+/// the GTK client; with them it moves the field's caret.
+fn cmd_of(e: &KeyEvent, mods: &Modifiers) -> Option<Cmd> {
+    let (ctrl, shift) = (mods.ctrl, mods.shift);
+    let field = match e.keysym {
+        Keysym::BackSpace => Some(Key::Backspace),
+        Keysym::Delete | Keysym::KP_Delete => Some(Key::Delete),
+        Keysym::Left | Keysym::KP_Left => Some(Key::Left),
+        Keysym::Right | Keysym::KP_Right if ctrl || shift => Some(Key::Right),
+        Keysym::Home | Keysym::KP_Home => Some(Key::Home),
+        Keysym::End | Keysym::KP_End => Some(Key::End),
+        Keysym::XF86_Copy => Some(Key::Copy),
+        Keysym::XF86_Cut => Some(Key::Cut),
+        Keysym::XF86_Paste => Some(Key::Paste),
+        Keysym::a | Keysym::A if ctrl => Some(Key::SelectAll),
+        Keysym::c | Keysym::C if ctrl => Some(Key::Copy),
+        Keysym::x | Keysym::X if ctrl => Some(Key::Cut),
+        Keysym::v | Keysym::V if ctrl => Some(Key::Paste),
+        _ => None,
+    };
+    if let Some(key) = field {
+        return Some(Cmd::Edit(Press {
+            mods: Mods { ctrl, shift },
+            ..Press::from(key)
+        }));
+    }
+    let raw = e.keysym.raw();
+    if ctrl {
+        return (0x31..=0x39)
+            .contains(&raw)
+            .then(|| Cmd::Toggle((raw - 0x31) as usize));
+    }
+    Some(match e.keysym {
+        Keysym::Escape => Cmd::Escape,
+        Keysym::Return | Keysym::KP_Enter => Cmd::Enter { shift },
+        Keysym::Up | Keysym::KP_Up => Cmd::Up,
+        Keysym::Down | Keysym::KP_Down => Cmd::Down,
+        Keysym::Right | Keysym::KP_Right => Cmd::Right,
+        Keysym::Tab => Cmd::Cycle(!shift),
+        Keysym::ISO_Left_Tab => Cmd::Cycle(false),
+        _ if mods.alt || mods.logo => return None,
+        _ => match &e.utf8 {
+            Some(t) if t.chars().any(|c| !c.is_control()) => {
+                Cmd::Edit(Press::from(Key::Text(t.clone())))
+            }
+            _ => return None,
+        },
+    })
+}
+
+impl CompositorHandler for App {
+    fn scale_factor_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        factor: i32,
+    ) {
+        // Only where the compositor scales by whole numbers.
+        if self.scaler.is_none() {
+            self.scale = Scale::int(factor);
+            self.redraw();
+        }
+    }
+    fn transform_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: wl_output::Transform,
+    ) {
+    }
+    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {
+        self.frame_pending = false;
+        if std::mem::take(&mut self.dirty) {
+            self.redraw();
+        }
+    }
+    fn surface_enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+    fn surface_leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+}
+
+impl ScaleHandler for App {
+    fn preferred_scale(&mut self, _: &wl_surface::WlSurface, scale: Scale) {
+        if self.scale != scale {
+            self.scale = scale;
+            self.redraw();
+        }
+    }
+}
+
+impl OutputHandler for App {
+    fn output_state(&mut self) -> &mut OutputState {
+        &mut self.output_state
+    }
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+}
+
+impl LayerShellHandler for App {
+    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
+        self.exit = Some(0);
+    }
+
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &LayerSurface,
+        configure: LayerSurfaceConfigure,
+        _: u32,
+    ) {
+        let a = &self.model.config.appearance;
+        let (w, h) = configure.new_size;
+        self.size = (
+            if w == 0 { a.width.max(1) as u32 } else { w },
+            if h == 0 { a.height.max(1) as u32 } else { h },
+        );
+        self.configured = true;
+        self.redraw();
+    }
+}
+
+impl SeatHandler for App {
+    fn seat_state(&mut self) -> &mut SeatState {
+        &mut self.seat_state
+    }
+    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+    fn new_capability(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        seat: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
+        if capability != Capability::Keyboard || self.keyboards.iter().any(|(s, _)| *s == seat) {
+            return;
+        }
+        // Held keys repeat on a loop timer at the rate the compositor gives
+        // (as owlnc's keyboard); a v10 compositor's own repeat reaches
+        // `repeat_key` instead.
+        let keyboard = self.seat_state.get_keyboard_with_repeat(
+            qh,
+            &seat,
+            None,
+            self.handle.clone(),
+            Box::new(|app, _, event| app.key(event)),
+        );
+        match keyboard {
+            Ok(keyboard) => self.keyboards.push((seat, keyboard)),
+            Err(e) => log::warn!("no keyboard: {e}"),
+        }
+    }
+    fn remove_capability(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        seat: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
+        if capability == Capability::Keyboard
+            && let Some(i) = self.keyboards.iter().position(|(s, _)| *s == seat)
+        {
+            self.keyboards.swap_remove(i).1.release();
+        }
+    }
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+}
+
+impl KeyboardHandler for App {
+    fn enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: &wl_surface::WlSurface,
+        _: u32,
+        _: &[u32],
+        _: &[Keysym],
+    ) {
+    }
+    fn leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: &wl_surface::WlSurface,
+        _: u32,
+    ) {
+    }
+    fn press_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        event: KeyEvent,
+    ) {
+        self.key(event);
+    }
+    fn repeat_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        event: KeyEvent,
+    ) {
+        self.key(event);
+    }
+    fn release_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        _: KeyEvent,
+    ) {
+    }
+    fn update_modifiers(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        modifiers: Modifiers,
+        _: RawModifiers,
+        _: u32,
+    ) {
+        self.mods = modifiers;
+    }
+}
+
+impl ShmHandler for App {
+    fn shm_state(&mut self) -> &mut Shm {
+        &mut self.shm
+    }
+}
+
+impl ProvidesRegistryState for App {
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.registry
+    }
+    registry_handlers![OutputState, SeatState];
+}
+
+delegate_dispatch2!(App);
+delegate_registry!(App);
+owlkit::delegate_scale!(App);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn press(keysym: Keysym, utf8: Option<&str>) -> KeyEvent {
+        KeyEvent {
+            time: 0,
+            raw_code: 0,
+            keysym,
+            utf8: utf8.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn keys_map_as_the_gtk_client_reads_them() {
+        let none = Modifiers::default();
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        };
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        assert_eq!(
+            cmd_of(&press(Keysym::_3, Some("3")), &ctrl),
+            Some(Cmd::Toggle(2))
+        );
+        assert_eq!(
+            cmd_of(&press(Keysym::q, Some("q")), &ctrl),
+            None,
+            "other chords do nothing"
+        );
+        let with = |key: Key, ctrl: bool, shift: bool| {
+            Some(Cmd::Edit(Press {
+                mods: Mods { ctrl, shift },
+                ..Press::from(key)
+            }))
+        };
+        assert_eq!(
+            cmd_of(&press(Keysym::a, Some("a")), &ctrl),
+            with(Key::SelectAll, true, false)
+        );
+        assert_eq!(
+            cmd_of(
+                &press(Keysym::V, Some("V")),
+                &Modifiers {
+                    shift: true,
+                    ..ctrl
+                }
+            ),
+            with(Key::Paste, true, true)
+        );
+        assert_eq!(
+            cmd_of(&press(Keysym::Left, None), &shift),
+            with(Key::Left, false, true)
+        );
+        assert_eq!(
+            cmd_of(&press(Keysym::Right, None), &none),
+            Some(Cmd::Right),
+            "plain Right is the actions'"
+        );
+        assert_eq!(
+            cmd_of(&press(Keysym::Right, None), &ctrl),
+            with(Key::Right, true, false)
+        );
+        assert_eq!(
+            cmd_of(&press(Keysym::Tab, None), &none),
+            Some(Cmd::Cycle(true))
+        );
+        assert_eq!(
+            cmd_of(&press(Keysym::Tab, None), &shift),
+            Some(Cmd::Cycle(false))
+        );
+        assert_eq!(
+            cmd_of(&press(Keysym::Return, None), &shift),
+            Some(Cmd::Enter { shift: true })
+        );
+        assert_eq!(
+            cmd_of(&press(Keysym::a, Some("a")), &none),
+            Some(Cmd::Edit(Press::from(Key::Text("a".into()))))
+        );
+        assert_eq!(cmd_of(&press(Keysym::F5, None), &none), None);
+    }
+}

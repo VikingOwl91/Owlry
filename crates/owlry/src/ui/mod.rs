@@ -19,7 +19,13 @@ use crate::cli::CliArgs;
 pub static BOOT: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
 /// Runs this build's UI until its window closes, and returns the exit code.
+/// GTK unless built without `gtk-ui`, or `OWLRY_UI=owlkit` picks the owlkit
+/// client in a build with both.
 pub fn run(args: CliArgs) -> i32 {
+    #[cfg(feature = "owlkit-ui")]
+    if !cfg!(feature = "gtk-ui") || std::env::var("OWLRY_UI").is_ok_and(|v| v == "owlkit") {
+        return crate::ui_owlkit::run(args);
+    }
     #[cfg(feature = "gtk-ui")]
     {
         crate::app::OwlryApp::new(args).run()
