@@ -81,9 +81,16 @@ gate, builds `owlry-<version>.tar.gz` from the tag, attaches it to the Gitea
 release (body: `docs/releases/<version>.md`), builds the package from it with
 makepkg, and pushes the recipe to the AUR.
 
+`main` is protected, so a release is a PR followed by a tag:
+
 ```bash
-# commit the CHANGELOG entry and docs/releases/<version>.md first
-just release-owlry <version>   # bump, tag v<version>, push; CI does the rest
+git switch -c release/<version> origin/main
+just bump <version>     # crate version, Cargo.lock, man page, PKGBUILD pkgver; commits
+# add the CHANGELOG.md entry and docs/releases/<version>.md, commit, open a PR
+# once it is merged:
+git fetch origin
+git tag -a v<version> origin/main -m "owlry <version>"
+git push origin v<version>      # starts release.yml; only the Owners team may push v* tags
 ```
 
 The workflow refuses a tag that is not on `main`, does not match the crate
@@ -94,8 +101,9 @@ builds and tests everything and proves the AUR key, but publishes nothing.
 
 Repo settings it needs: the secret `VIKINGOWL_AUR_SSH_KEY` and the variable
 `VIKINGOWL_AUR_GIT_EMAIL` (optionally `VIKINGOWL_AUR_GIT_NAME`) for the AUR
-commit author. The release itself uses the run's own token, so no `GITEA_TOKEN` secret exists
-(Gitea refuses secret names starting with `GITEA_` or `GITHUB_`).
+commit author. The release itself uses the run's own token, so no
+`GITEA_TOKEN` secret exists (Gitea refuses secret names starting with `GITEA_`
+or `GITHUB_`).
 
 Anyone with write access can read the AUR key: a `workflow_dispatch` on a
 branch runs that branch's `release.yml` with the repo's secrets. Keep write
