@@ -13,7 +13,7 @@ use owlkit::tiny_skia::{
     Color, FillRule, FilterQuality, Paint, PathBuilder, PixmapPaint, Stroke, Transform,
 };
 
-use super::model::Model;
+use super::model::{Model, Part};
 use crate::providers::{LaunchItem, ProviderType};
 use crate::ui::labels;
 
@@ -122,7 +122,79 @@ pub fn rows_in_view(h: f32) -> usize {
     (list / ROW).floor().max(1.0) as usize
 }
 
-/// Paints the frame `(w, h)` buffer pixels at scale `s`.
+/// Where the frame's parts sit, in buffer pixels.
+pub struct Layout {
+    pub panel: Rect,
+    pub header: Rect,
+    pub field: Rect,
+    /// The rows in view.
+    pub list: Rect,
+    pub hints: Rect,
+    /// How many rows fit.
+    pub rows: usize,
+}
+
+/// A stroke or an antialiased edge reaches this far (times the scale) past
+/// a part's box.
+pub const REACH: f32 = 2.0;
+
+impl Layout {
+    /// The layout of a frame `(w, h)` buffer pixels at scale `s`.
+    pub fn of(s: f32, (w, h): (f32, f32)) -> Layout {
+        let panel = Rect {
+            x: MARGIN * s,
+            y: MARGIN * s,
+            width: w - 2.0 * MARGIN * s,
+            height: h - 2.0 * MARGIN * s,
+        };
+        let (x, width) = (panel.x + PAD * s, panel.width - 2.0 * PAD * s);
+        let header = Rect {
+            x,
+            y: panel.y + PAD * s,
+            width,
+            height: HEADER * s,
+        };
+        let field = Rect {
+            x,
+            y: header.y + HEADER * s + 2.0 * GAP * s,
+            width,
+            height: FIELD * s,
+        };
+        let rows = rows_in_view(h / s);
+        let list = Rect {
+            x,
+            y: field.y + FIELD * s + GAP * s,
+            width,
+            height: rows as f32 * ROW * s,
+        };
+        let hints = Rect {
+            x,
+            y: panel.y + panel.height - PAD * s - HINTS * s,
+            width,
+            height: HINTS * s,
+        };
+        Layout {
+            panel,
+            header,
+            field,
+            list,
+            hints,
+            rows,
+        }
+    }
+
+    pub fn of_part(&self, part: Part) -> Rect {
+        match part {
+            Part::Header => self.header,
+            Part::Field => self.field,
+            Part::List => self.list,
+            Part::Hints => self.hints,
+        }
+    }
+}
+
+/// Paints the frame `(w, h)` buffer pixels at scale `s`, as far as the
+/// canvas reaches: a canvas over a band of the frame repaints that band.
 pub fn frame(p: &mut Canvas<'_>, painter: &mut Painter, m: &mut Model, s: f32, (w, h): (f32, f32)) {
     let pal = &m.palette;
     let (bg, border, bg2, text_c, text2, accent, bright) = (
@@ -137,120 +209,113 @@ pub fn frame(p: &mut Canvas<'_>, painter: &mut Painter, m: &mut Model, s: f32, (
     let radius = m.config.appearance.border_radius as f32 * s;
     let font = m.config.appearance.font_size as f32;
 
-    let panel = Rect {
-        x: MARGIN * s,
-        y: MARGIN * s,
-        width: w - 2.0 * MARGIN * s,
-        height: h - 2.0 * MARGIN * s,
-    };
-    rounded(p, panel, radius, bg, Some((border, s)));
-
-    let x = panel.x + PAD * s;
-    let inner_w = panel.width - 2.0 * PAD * s;
-    let mut y = panel.y + PAD * s;
+    let l = Layout::of(s, (w, h));
+    let reach = REACH * s;
+    rounded(p, l.panel, radius, bg, Some((border, s)));
+    let (x, inner_w) = (l.header.x, l.header.width);
 
     // The mode pill, left; the tabs, right.
-    let mode_style = Style::plain((font - 2.0) * s);
-    // A pixel of slack: shaped to its own width exactly, a line can round
-    // over and end in an ellipsis.
-    let mode_w = painter.width(&m.mode, mode_style).ceil() + 1.0 + 24.0 * s;
-    let mode_r = Rect {
-        x,
-        y,
-        width: mode_w,
-        height: HEADER * s,
-    };
-    rounded(p, mode_r, 6.0 * s, with_alpha(accent, 0.15), None);
-    painter.text(
-        p,
-        Text::Once(&m.mode),
-        inset(mode_r, 12.0 * s),
-        mode_style,
-        accent,
-        Align::Left,
-    );
-    let tab_style = Style::plain((font - 3.0) * s);
-    let mut tx = x + inner_w;
-    for (i, ptype) in m.tab_order.iter().enumerate().rev() {
-        let meta = labels::meta(ptype, &m.descs);
-        let label = labels::tab_label(i, &meta);
-        let tw = painter.width(&label, tab_style) + 20.0 * s;
-        tx -= tw;
-        let r = Rect {
-            x: tx,
-            y: y + 2.0 * s,
-            width: tw,
-            height: (HEADER - 4.0) * s,
-        };
-        let on = m.filter.is_enabled(ptype.clone());
-        let badge = pal.badge(&ptype.to_string());
-        rounded(
-            p,
-            r,
-            6.0 * s,
-            if on {
-                with_alpha(badge, 0.25)
-            } else {
-                with_alpha(bg2, 0.6)
-            },
-            None,
-        );
-        let c = if on { badge } else { text2 };
-        painter.text(
-            p,
-            Text::Kept(Public::shown(&label)),
-            r,
-            tab_style,
-            c,
-            Align::Center,
-        );
-        tx -= 4.0 * s;
-    }
-    y += HEADER * s + 2.0 * GAP * s;
-
-    // The search field, focused.
-    let field = Rect {
-        x,
-        y,
-        width: inner_w,
-        height: FIELD * s,
-    };
-    rounded(
-        p,
-        field,
-        radius - 4.0 * s,
-        with_alpha(bg2, 0.8),
-        Some((accent, 2.0 * s)),
-    );
-    let text_r = Rect {
-        x: field.x + 16.0 * s,
-        width: field.width - 32.0 * s,
-        ..field
-    };
-    // Focused from the first frame, never by a key, so no ring shows.
-    painter.mem.focus.set(FIELD_ID);
-    let mut ui = Ui::new(
-        p,
-        &mut painter.fonts,
-        &pal.field,
-        s,
-        &painter.input,
-        &mut painter.mem,
-    );
-    ui.text_field(FIELD_ID, text_r, &mut m.edit, &m.placeholder, font);
-    ui.finish();
-    y += FIELD * s + GAP * s;
-
-    // The rows in view.
-    let rows = rows_in_view(h / s);
-    m.keep_selected_in_view(rows);
-    for (i, item) in m.results.iter().enumerate().skip(m.top).take(rows) {
-        let r = Rect {
+    if p.near(l.header, reach) {
+        let y = l.header.y;
+        let mode_style = Style::plain((font - 2.0) * s);
+        // A pixel of slack: shaped to its own width exactly, a line can round
+        // over and end in an ellipsis.
+        let mode_w = painter.width(&m.mode, mode_style).ceil() + 1.0 + 24.0 * s;
+        let mode_r = Rect {
             x,
             y,
+            width: mode_w,
+            height: HEADER * s,
+        };
+        rounded(p, mode_r, 6.0 * s, with_alpha(accent, 0.15), None);
+        painter.text(
+            p,
+            Text::Once(&m.mode),
+            inset(mode_r, 12.0 * s),
+            mode_style,
+            accent,
+            Align::Left,
+        );
+        let tab_style = Style::plain((font - 3.0) * s);
+        let mut tx = x + inner_w;
+        for (i, ptype) in m.tab_order.iter().enumerate().rev() {
+            let meta = labels::meta(ptype, &m.descs);
+            let label = labels::tab_label(i, &meta);
+            let tw = painter.width(&label, tab_style) + 20.0 * s;
+            tx -= tw;
+            let r = Rect {
+                x: tx,
+                y: y + 2.0 * s,
+                width: tw,
+                height: (HEADER - 4.0) * s,
+            };
+            let on = m.filter.is_enabled(ptype.clone());
+            let badge = pal.badge(&ptype.to_string());
+            rounded(
+                p,
+                r,
+                6.0 * s,
+                if on {
+                    with_alpha(badge, 0.25)
+                } else {
+                    with_alpha(bg2, 0.6)
+                },
+                None,
+            );
+            let c = if on { badge } else { text2 };
+            painter.text(
+                p,
+                Text::Kept(Public::shown(&label)),
+                r,
+                tab_style,
+                c,
+                Align::Center,
+            );
+            tx -= 4.0 * s;
+        }
+    }
+
+    // The search field, focused.
+    let field = l.field;
+    if p.near(field, reach) {
+        rounded(
+            p,
+            field,
+            radius - 4.0 * s,
+            with_alpha(bg2, 0.8),
+            Some((accent, 2.0 * s)),
+        );
+        let text_r = Rect {
+            x: field.x + 16.0 * s,
+            width: field.width - 32.0 * s,
+            ..field
+        };
+        // Focused from the first frame, never by a key, so no ring shows.
+        painter.mem.focus.set(FIELD_ID);
+        let mut ui = Ui::new(
+            p,
+            &mut painter.fonts,
+            &pal.field,
+            s,
+            &painter.input,
+            &mut painter.mem,
+        );
+        ui.text_field(FIELD_ID, text_r, &mut m.edit, &m.placeholder, font);
+        ui.finish();
+    }
+
+    // The rows in view.
+    m.keep_selected_in_view(l.rows);
+    for (i, item) in m.results.iter().enumerate().skip(m.top).take(l.rows) {
+        let r = Rect {
+            x,
+            y: l.list.y + (i - m.top) as f32 * ROW * s,
             width: inner_w,
             height: ROW * s,
         };
+        if !p.near(r, reach) {
+            continue;
+        }
         let selected = i == m.selected;
         if selected {
             rounded(p, r, radius - 4.0 * s, with_alpha(accent, 0.18), None);
@@ -266,24 +331,19 @@ pub fn frame(p: &mut Canvas<'_>, painter: &mut Painter, m: &mut Model, s: f32, (
             selected,
             (text_c, text2, bright),
         );
-        y += ROW * s;
     }
 
     // The hints, along the bottom.
-    let hints = Rect {
-        x,
-        y: panel.y + panel.height - PAD * s - HINTS * s,
-        width: inner_w,
-        height: HINTS * s,
-    };
-    painter.text(
-        p,
-        Text::Kept(Public::shown(&m.hints)),
-        hints,
-        Style::plain((font - 2.0) * s),
-        text2,
-        Align::Center,
-    );
+    if p.near(l.hints, reach) {
+        painter.text(
+            p,
+            Text::Kept(Public::shown(&m.hints)),
+            l.hints,
+            Style::plain((font - 2.0) * s),
+            text2,
+            Align::Center,
+        );
+    }
 }
 
 /// One result: its icon, its name over its description, its provider badge.
@@ -476,8 +536,13 @@ fn inset(r: Rect, dx: f32) -> Rect {
 /// Fills `r` with corners of radius `rad`, and strokes its edge if asked.
 fn rounded(p: &mut Canvas<'_>, r: Rect, rad: f32, c: Color, edge: Option<(Color, f32)>) {
     let rad = rad.clamp(0.0, r.width.min(r.height) / 2.0);
-    let (x0, y0) = (r.x - p.x as f32, r.y - p.y as f32);
+    // The path in frame coordinates, moved into the window by the
+    // transform: built in the window's own numbers, its curves would round
+    // differently in a band than in the whole frame, and a repainted band
+    // would not meet the pixels around it.
+    let (x0, y0) = (r.x, r.y);
     let (x1, y1) = (x0 + r.width, y0 + r.height);
+    let window = Transform::from_translate(-p.x as f32, -p.y as f32);
     // A quarter circle as one cubic: the control points sit this far along.
     let k = rad * 0.552_284_8;
     let mut b = PathBuilder::new();
@@ -499,20 +564,14 @@ fn rounded(p: &mut Canvas<'_>, r: Rect, rad: f32, c: Color, edge: Option<(Color,
         ..Paint::default()
     };
     paint.set_color(c);
-    p.pixmap.fill_path(
-        &path,
-        &paint,
-        FillRule::Winding,
-        Transform::identity(),
-        None,
-    );
+    p.pixmap
+        .fill_path(&path, &paint, FillRule::Winding, window, None);
     if let Some((ec, width)) = edge {
         paint.set_color(ec);
         let stroke = Stroke {
             width,
             ..Stroke::default()
         };
-        p.pixmap
-            .stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+        p.pixmap.stroke_path(&path, &paint, &stroke, window, None);
     }
 }

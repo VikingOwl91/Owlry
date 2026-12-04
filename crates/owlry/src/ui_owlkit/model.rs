@@ -62,6 +62,48 @@ pub struct Submenu {
     open_with: Option<OpenWithContext>,
 }
 
+/// What the frame shows, part by part: two are compared to repaint only the
+/// parts that differ.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Look {
+    /// The mode's name and which tabs are on.
+    header: (String, Vec<bool>),
+    /// The field's text, its caret, its selection and its placeholder.
+    field: (String, usize, std::ops::Range<usize>, String),
+    /// The results' generation and the selected row.
+    list: (u64, usize),
+    hints: String,
+}
+
+impl Look {
+    /// The parts of the frame that differ between `self` and `other`.
+    pub fn changed(&self, other: &Look) -> Vec<Part> {
+        let mut parts = Vec::new();
+        if self.header != other.header {
+            parts.push(Part::Header);
+        }
+        if self.field != other.field {
+            parts.push(Part::Field);
+        }
+        if self.list != other.list {
+            parts.push(Part::List);
+        }
+        if self.hints != other.hints {
+            parts.push(Part::Hints);
+        }
+        parts
+    }
+}
+
+/// A part of the frame that is repainted on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Header,
+    Field,
+    List,
+    Hints,
+}
+
 pub struct Model {
     pub config: Config,
     pub backend: RefCell<SearchBackend>,
@@ -73,6 +115,8 @@ pub struct Model {
     /// What the list shows: the last search's results, or the submenu's
     /// rows that match the field.
     pub results: Vec<LaunchItem>,
+    /// Counts the times `results` was replaced ([`Model::show`]).
+    generation: u64,
     pub selected: usize,
     /// The first row in view.
     pub top: usize,
@@ -105,6 +149,7 @@ impl Model {
             palette,
             edit: TextField::new(""),
             results: Vec::new(),
+            generation: 0,
             selected: 0,
             top: 0,
             submenu: None,
@@ -121,12 +166,11 @@ impl Model {
     /// same right after its window is presented).
     pub fn initial_search(&mut self) {
         let max = self.config.general.max_results;
-        self.results = self
+        let items = self
             .backend
             .get_mut()
             .search("", max, &self.filter, &self.config);
-        self.selected = 0;
-        self.top = 0;
+        self.show(items);
     }
 
     /// The results for `raw`, the field's text when the search went out.
@@ -135,9 +179,7 @@ impl Model {
         if self.submenu.is_some() || self.edit.text() != raw {
             return false;
         }
-        self.results = items;
-        self.selected = 0;
-        self.top = 0;
+        self.show(items);
         true
     }
 
@@ -153,15 +195,43 @@ impl Model {
     pub fn search_now(&mut self) {
         let (query, tag) = self.parsed_query();
         let max = self.config.general.max_results;
-        self.results = self.backend.get_mut().search_with_tag(
+        let items = self.backend.get_mut().search_with_tag(
             &query,
             max,
             &self.filter,
             &self.config,
             tag.as_deref(),
         );
+        self.show(items);
+    }
+
+    /// Puts `items` in the list, the first selected.
+    fn show(&mut self, items: Vec<LaunchItem>) {
+        self.results = items;
+        self.generation += 1;
         self.selected = 0;
         self.top = 0;
+    }
+
+    /// What the frame shows, part by part, to find the parts that changed.
+    pub fn look(&self) -> Look {
+        Look {
+            header: (
+                self.mode.clone(),
+                self.tab_order
+                    .iter()
+                    .map(|p| self.filter.is_enabled(p.clone()))
+                    .collect(),
+            ),
+            field: (
+                self.edit.text().to_owned(),
+                self.edit.caret(),
+                self.edit.selection(),
+                self.placeholder.clone(),
+            ),
+            list: (self.generation, self.selected),
+            hints: self.hints.clone(),
+        }
     }
 
     pub fn selected_item(&self) -> Option<&LaunchItem> {
@@ -231,7 +301,7 @@ impl Model {
     fn changed(&mut self) -> After {
         if let Some(sub) = &self.submenu {
             let q = self.edit.text().to_lowercase();
-            self.results = sub
+            let items = sub
                 .items
                 .iter()
                 .filter(|i| {
@@ -243,8 +313,7 @@ impl Model {
                 })
                 .cloned()
                 .collect();
-            self.selected = 0;
-            self.top = 0;
+            self.show(items);
             return After::Redraw;
         }
         self.parsed_query();
@@ -273,9 +342,7 @@ impl Model {
     ) {
         let saved_text = self.edit.text().to_owned();
         self.edit.set("");
-        self.results = items.clone();
-        self.selected = 0;
-        self.top = 0;
+        self.show(items.clone());
         self.mode = format!("← {title}");
         self.placeholder = placeholder;
         self.hints = hints.into();
