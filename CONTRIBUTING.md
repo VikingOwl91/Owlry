@@ -82,9 +82,16 @@ package from it with makepkg, and only then attaches the tarball to the Gitea
 release (body: `docs/releases/<version>.md`) and pushes the recipe to the AUR.
 A broken recipe therefore stops the run before anything is public.
 
+`main` is protected, so a release is a PR followed by a tag:
+
 ```bash
-# commit the CHANGELOG entry and docs/releases/<version>.md first
-just release-owlry <version>   # bump, tag v<version>, push; CI does the rest
+git switch -c release/<version> origin/main
+just bump <version>     # crate version, Cargo.lock, man page, PKGBUILD pkgver; commits
+# add the CHANGELOG.md entry and docs/releases/<version>.md, commit, open a PR
+# once it is merged:
+git fetch origin
+git tag -a v<version> origin/main -m "owlry <version>"
+git push origin v<version>      # starts release.yml; only the Owners team may push v* tags
 ```
 
 The workflow refuses a tag that is not on `main`, does not match the crate
@@ -95,10 +102,10 @@ builds and tests everything and proves the AUR key, but publishes nothing.
 
 Repo settings it needs: the secret `VIKINGOWL_AUR_SSH_KEY` (a private key
 without a passphrase, used only by this workflow, whose public half is on the
-AUR account) and the variable
-`VIKINGOWL_AUR_GIT_EMAIL` (optionally `VIKINGOWL_AUR_GIT_NAME`) for the AUR
-commit author. The release itself uses the run's own token, so no `GITEA_TOKEN` secret exists
-(Gitea refuses secret names starting with `GITEA_` or `GITHUB_`).
+AUR account) and the variable `VIKINGOWL_AUR_GIT_EMAIL` (optionally
+`VIKINGOWL_AUR_GIT_NAME`) for the AUR commit author. The release itself uses the run's own token, so no
+`GITEA_TOKEN` secret exists (Gitea refuses secret names starting with `GITEA_`
+or `GITHUB_`).
 
 The workflow always sets `pkgrel=1`, and a tag must match the crate version,
 so a packaging-only fix (`pkgrel=2`) cannot go through it. Do not hand-edit the

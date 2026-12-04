@@ -92,7 +92,7 @@ install-local:
 version:
     @grep '^version' crates/owlry/Cargo.toml | head -1 | sed 's/.*"\(.*\)"/\1/'
 
-# Bump the owlry version, update Cargo.lock, commit.
+# Bump the owlry version (crate, lock, man page, PKGBUILD pkgver) and commit; run it on a release branch.
 bump new_version:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -110,93 +110,8 @@ bump new_version:
     # The AUR recipe carries the version too; the release workflow checks it.
     sed -i 's/^pkgver=.*/pkgver={{new_version}}/' aur/owlry/PKGBUILD
     cargo check -p owlry
-    git add "$toml" Cargo.lock "$man"
-    just aur-stage
+    git add "$toml" Cargo.lock "$man" aur/owlry/PKGBUILD
     git commit -m "chore(owlry): bump version to {{new_version}}"
-
-# === Tagging ===
-
-# Tag the current owlry version as v<version>. The release workflow builds and
-# publishes from the tag, and the package installs docs/releases/<version>.md,
-# so the notes (and changelog entry) must be committed before tagging.
-tag:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    ver=$(just version)
-    tag="v$ver"
-    git cat-file -e "HEAD:docs/releases/$ver.md" 2>/dev/null || { echo "docs/releases/$ver.md is not committed: commit the release notes before tagging"; exit 1; }
-    git show HEAD:CHANGELOG.md | grep -q "^## $ver " || { echo "CHANGELOG.md has no committed entry for $ver"; exit 1; }
-    if git rev-parse "$tag" >/dev/null 2>&1; then
-        echo "Tag $tag already exists"
-        exit 0
-    fi
-    git tag -a "$tag" -m "owlry $ver"
-    echo "Created tag $tag"
-
-# Push all local tags upstream.
-push-tags:
-    git push --tags
-
-# === AUR ===
-#
-# Only one AUR package after the v2 collapse: aur/owlry/. It holds the recipe
-# the release workflow pushes to the AUR (.gitea/workflows/release.yml). A local
-# embedded .git there may still point at aur.archlinux.org; see aur-stage.
-
-# Stage AUR files into the main repo index, working around the embedded .git
-# that would otherwise make git treat aur/owlry/ as an embedded repo.
-aur-stage:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    dir="aur/owlry"
-    files=("$dir/PKGBUILD")
-    for f in "$dir"/*.install; do
-        [ -f "$f" ] && files+=("$f")
-    done
-    if [ -d "$dir/.git" ]; then
-        mv "$dir/.git" "$dir/.git.bak"
-        git add "${files[@]}"
-        mv "$dir/.git.bak" "$dir/.git"
-    else
-        git add "${files[@]}"
-    fi
-
-# Show the current AUR PKGBUILD version.
-aur-status:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    dir="aur/owlry"
-    ver=$(grep '^pkgver=' "$dir/PKGBUILD" | sed 's/pkgver=//')
-    rel=$(grep '^pkgrel=' "$dir/PKGBUILD" | sed 's/pkgrel=//')
-    if [ -d "$dir/.git" ]; then
-        printf "  ✓ owlry  %s-%s\n" "$ver" "$rel"
-    else
-        printf "  ✗ owlry  %s-%s  (no embedded AUR .git — clone first)\n" "$ver" "$rel"
-    fi
-
-# Stage + commit PKGBUILD/.SRCINFO/.install changes into the main repo.
-aur-commit msg="chore(aur): update PKGBUILD":
-    #!/usr/bin/env bash
-    set -euo pipefail
-    just aur-stage
-    git diff --cached --quiet && { echo "No AUR changes to commit"; exit 0; }
-    git commit -m "{{msg}}"
-
-# === Release Workflow ===
-
-# Release: bump, tag and push. CI does the rest: the v<version> tag starts
-# .gitea/workflows/release.yml (gate, source tarball, Gitea release, AUR bump).
-# Commit docs/releases/<version>.md and the CHANGELOG entry before running this:
-# the tag has to contain them, and `just tag` refuses without them.
-release-owlry new_version:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    just bump {{new_version}}
-    just tag
-    git push
-    just push-tags
-    echo
-    echo "v{{new_version}} pushed; the release workflow publishes it and bumps the AUR."
 
 # === Testing ===
 
