@@ -107,6 +107,13 @@ AUR account) and the variable `VIKINGOWL_AUR_GIT_EMAIL` (optionally
 `GITEA_TOKEN` secret exists (Gitea refuses secret names starting with `GITEA_`
 or `GITHUB_`).
 
+`aur/owlry-git/` holds the recipe of `owlry-git`, which builds `main` on the
+user's machine and takes its version from `git describe`. Its helper files are
+symlinks to `aur/owlry/`'s. The release workflow pushes it with each release,
+but only when the recipe changed; new commits on `main` never need a push,
+since `paru -Syu --devel` (or yay's) notices them. Keep its `depends`, build
+steps and `package()` in step with `aur/owlry/PKGBUILD`.
+
 The workflow always sets `pkgrel=1`, and a tag must match the crate version,
 so a packaging-only fix (`pkgrel=2`) cannot go through it. Do not hand-edit the
 AUR repository: the next release overwrites it. Ship a patch release instead.

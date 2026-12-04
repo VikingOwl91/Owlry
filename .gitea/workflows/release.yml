@@ -1,7 +1,7 @@
 # On a v* tag: run the quality gate, build the source tarball, build and test
 # the AUR package from it, and only then attach the tarball to a release on the
-# forge and bump owlry on the AUR. A broken recipe stops the run before anything
-# is public.
+# forge and bump owlry on the AUR (and owlry-git, when its recipe changed). A
+# broken recipe stops the run before anything is public.
 # By hand (workflow_dispatch): with a version tag, build that tag, and publish
 # only with `publish`; with a branch as `tag`, or none, build that branch or
 # the one it runs on, a dry run that never publishes. A tag push runs the
@@ -173,6 +173,18 @@ jobs:
             makepkg --printsrcinfo > .SRCINFO
             namcap PKGBUILD *.pkg.tar.zst || true"
           cat /home/builder/pkg/.SRCINFO
+          # The owlry-git recipe builds main on the user's machine, so it is not
+          # built here: its checksums are refreshed (the helper files are the
+          # same as owlry's), its .SRCINFO generated and namcap reads it. cp
+          # follows the symlinks to aur/owlry's helper files.
+          su builder -c "
+            set -euo pipefail
+            rm -rf ~/pkg-git && mkdir ~/pkg-git && cd ~/pkg-git
+            cp ~/owlry/aur/owlry-git/PKGBUILD ~/owlry/aur/owlry-git/owlry.install ~/owlry/aur/owlry-git/owlry-user-migrate* .
+            updpkgsums
+            makepkg --printsrcinfo > .SRCINFO
+            namcap PKGBUILD || true"
+          cat /home/builder/pkg-git/.SRCINFO
 
       - name: Dry run of the release
         if: env.PUBLISH != 'true'
@@ -206,8 +218,11 @@ jobs:
             done
           fi
 
-      # Also in a dry run, up to the push: the clone proves the key.
-      - name: Bump owlry on the AUR
+      # owlry gets this release; owlry-git gets its recipe only when that
+      # changed (an unchanged recipe is an empty commit and is skipped), never
+      # for new commits on main. Also in a dry run, up to the push: the clones
+      # prove the key.
+      - name: Bump owlry and owlry-git on the AUR
         env:
           AUR_SSH_KEY: ${{ secrets.VIKINGOWL_AUR_SSH_KEY }}
           GIT_NAME: ${{ vars.VIKINGOWL_AUR_GIT_NAME }}
@@ -236,27 +251,34 @@ jobs:
           KEYS
           sed -i 's/^ *//' ~/.ssh/known_hosts
           export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/aur -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
-          if ! git clone ssh://aur@aur.archlinux.org/owlry.git aur 2> clone.err; then
-            cat clone.err >&2
-            if grep -q 'Permission denied (publickey)' clone.err; then
-              echo "::error::the AUR refused the key $fp; compare it with the key on the AUR account" >&2
+          # bump <AUR package> <directory with the checked recipe> <commit message>
+          bump() {
+            local name=$1 dir=$2 msg=$3
+            if ! git clone "ssh://aur@aur.archlinux.org/$name.git" "aur-$name" 2> clone.err; then
+              cat clone.err >&2
+              if grep -q 'Permission denied (publickey)' clone.err; then
+                echo "::error::the AUR refused the key $fp; compare it with the key on the AUR account" >&2
+              fi
+              exit 1
             fi
-            exit 1
-          fi
-          cat clone.err
-          # The recipe built above, with its helper files and .SRCINFO.
-          find aur -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
-          cp -a /home/builder/pkg/PKGBUILD /home/builder/pkg/.SRCINFO /home/builder/pkg/owlry.install \
-             /home/builder/pkg/owlry-user-migrate* aur/
-          cd aur
-          git config --global --add safe.directory "$PWD"
-          git config user.name "${GIT_NAME:-vikingowl}"
-          git config user.email "$GIT_EMAIL"
-          git add -A
-          git diff --cached --quiet && { echo "AUR already at $VERSION"; exit 0; }
-          git commit -q -m "upgpkg: owlry $VERSION-1"
-          git show --stat HEAD
-          cat PKGBUILD
-          if [ "$PUBLISH" != true ]; then echo "dry run: not pushed"; exit 0; fi
-          # The AUR takes master only.
-          git push origin HEAD:master
+            # A package that does not exist yet clones as an empty repository.
+            cat clone.err
+            find "aur-$name" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+            cp -a "$dir/PKGBUILD" "$dir/.SRCINFO" "$dir/owlry.install" "$dir"/owlry-user-migrate* "aur-$name/"
+            (
+              cd "aur-$name"
+              git config --global --add safe.directory "$PWD"
+              git config user.name "${GIT_NAME:-vikingowl}"
+              git config user.email "$GIT_EMAIL"
+              git add -A
+              if git diff --cached --quiet; then echo "$name: AUR already up to date"; exit 0; fi
+              git commit -q -m "$msg"
+              git show --stat HEAD
+              cat PKGBUILD
+              if [ "$PUBLISH" != true ]; then echo "$name: dry run, not pushed"; exit 0; fi
+              # The AUR takes master only; an empty clone may stand on another branch name.
+              git push origin HEAD:master
+            )
+          }
+          bump owlry /home/builder/pkg "upgpkg: owlry $VERSION-1"
+          bump owlry-git /home/builder/pkg-git "Update the recipe from owlry $VERSION"
