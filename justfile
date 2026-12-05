@@ -42,7 +42,7 @@ test:
     cargo test --locked --workspace --all-features
 
 # cargo check + strict clippy across the feature axes: nothing, the GTK
-# client alone, everything.
+# client alone, the owlkit client alone, everything.
 check:
     cargo check --locked --workspace --no-default-features
     cargo check --locked --workspace --no-default-features --features gtk-ui
