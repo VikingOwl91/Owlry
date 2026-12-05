@@ -455,8 +455,7 @@ impl App {
 
     fn key(&mut self, event: KeyEvent) {
         if let Some(cmd) = cmd_of(event, &self.mods) {
-            let after = self.model.key(cmd);
-            let asked = std::mem::take(&mut self.model.clip);
+            let (after, asked) = self.model.key(cmd);
             clipboard::request(self, asked);
             self.after(after);
         }

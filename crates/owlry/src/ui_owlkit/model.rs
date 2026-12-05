@@ -18,6 +18,7 @@ use crate::providers::{LaunchItem, ProviderType};
 use crate::ui::{actions, labels, submenu};
 
 use super::palette::Palette;
+use owlkit::clipboard::Request;
 use owlkit::kit::{Key, Press, TextField};
 
 /// A key, as the model reads it.
@@ -126,8 +127,6 @@ pub struct Model {
     pub tab_order: Vec<ProviderType>,
     pub palette: Palette,
     pub edit: TextField,
-    /// Set by a key that asks the clipboard; the window takes it.
-    pub clip: owlkit::clipboard::Request,
     /// What the list shows: the last search's results, or the submenu's
     /// rows that match the field.
     pub results: Vec<LaunchItem>,
@@ -167,7 +166,6 @@ impl Model {
             descs,
             palette,
             edit: TextField::new(""),
-            clip: owlkit::clipboard::Request::default(),
             results: Vec::new(),
             generation: 0,
             search: 0,
@@ -269,23 +267,34 @@ impl Model {
         self.results.get(self.selected)
     }
 
-    pub fn key(&mut self, cmd: Cmd) -> After {
+    /// What the window does after `cmd`, and what the key asked of the
+    /// clipboard (only an editing key asks anything).
+    pub fn key(&mut self, cmd: Cmd) -> (After, Request) {
+        match cmd {
+            Cmd::Edit(press) => self.edit_key(press),
+            cmd => (self.command(cmd), Request::default()),
+        }
+    }
+
+    /// An editing key for the field. Backspace on an empty field backs out.
+    fn edit_key(&mut self, press: Press) -> (After, Request) {
+        if press.key == Key::Backspace && self.edit.text().is_empty() {
+            return (self.back(), Request::default());
+        }
+        let edited = self.edit.key(&press);
+        let after = if edited.changed {
+            self.changed()
+        } else {
+            After::Redraw
+        };
+        (after, edited.into())
+    }
+
+    /// A key that navigates, switches tabs, opens or closes.
+    fn command(&mut self, cmd: Cmd) -> After {
         match cmd {
             Cmd::Escape => self.back(),
-            Cmd::Edit(Press {
-                key: Key::Backspace,
-                ..
-            }) if self.edit.text().is_empty() => self.back(),
-            Cmd::Edit(press) => {
-                let edited = self.edit.key(&press);
-                let changed = edited.changed;
-                self.clip = edited.into();
-                if changed {
-                    self.changed()
-                } else {
-                    After::Redraw
-                }
-            }
+            Cmd::Edit(press) => self.edit_key(press).0,
             Cmd::Down => {
                 if self.selected + 1 < self.results.len() {
                     self.selected += 1;
@@ -306,7 +315,8 @@ impl Model {
                         self.enter_actions(title, items);
                         After::Redraw
                     }
-                    _ => self.key(Cmd::Edit(Press::from(Key::Right))),
+                    // No actions: Right moves the field's caret.
+                    _ => self.edit_key(Press::from(Key::Right)).0,
                 }
             }
             Cmd::Cycle(forward) if self.submenu.is_none() => {
