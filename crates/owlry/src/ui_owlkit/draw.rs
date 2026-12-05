@@ -141,13 +141,15 @@ pub const REACH: f32 = 2.0;
 impl Layout {
     /// The layout of a frame `(w, h)` buffer pixels at scale `s`.
     pub fn of(s: f32, (w, h): (f32, f32)) -> Layout {
+        // A surface smaller than its margins (a tiny configured size) gets
+        // empty boxes, never negative ones.
         let panel = Rect {
             x: MARGIN * s,
             y: MARGIN * s,
-            width: w - 2.0 * MARGIN * s,
-            height: h - 2.0 * MARGIN * s,
+            width: (w - 2.0 * MARGIN * s).max(0.0),
+            height: (h - 2.0 * MARGIN * s).max(0.0),
         };
-        let (x, width) = (panel.x + PAD * s, panel.width - 2.0 * PAD * s);
+        let (x, width) = (panel.x + PAD * s, (panel.width - 2.0 * PAD * s).max(0.0));
         let header = Rect {
             x,
             y: panel.y + PAD * s,
@@ -579,7 +581,8 @@ fn inset(r: Rect, dx: f32) -> Rect {
 
 /// Fills `r` with corners of radius `rad`, and strokes its edge if asked.
 fn rounded(p: &mut Canvas<'_>, r: Rect, rad: f32, c: Color, edge: Option<(Color, f32)>) {
-    let rad = rad.clamp(0.0, r.width.min(r.height) / 2.0);
+    // `clamp` panics when its upper bound is below the lower one.
+    let rad = rad.clamp(0.0, (r.width.min(r.height) / 2.0).max(0.0));
     // The path in frame coordinates, moved into the window by the
     // transform: built in the window's own numbers, its curves would round
     // differently in a band than in the whole frame, and a repainted band
@@ -617,5 +620,31 @@ fn rounded(p: &mut Canvas<'_>, r: Rect, rad: f32, c: Color, edge: Option<(Color,
             ..Stroke::default()
         };
         p.pixmap.stroke_path(&path, &paint, &stroke, window, None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use owlkit::tiny_skia::Pixmap;
+
+    #[test]
+    fn a_surface_smaller_than_its_margins_draws_nothing_and_does_not_panic() {
+        for (w, h) in [(1.0, 1.0), (20.0, 600.0), (600.0, 20.0)] {
+            let l = Layout::of(1.0, (w, h));
+            for r in [l.panel, l.header, l.field, l.list, l.hints] {
+                assert!(r.width >= 0.0 && r.height >= 0.0, "{w}x{h}: {r:?}");
+            }
+            let mut pixmap = Pixmap::new(w as u32, h as u32).unwrap();
+            let mut canvas = Canvas::over(pixmap.data_mut(), w as u32, h as u32, 0, 0).unwrap();
+            let c = Color::from_rgba8(1, 2, 3, 255);
+            panel_shape(&mut canvas, l.panel, 12.0, c, (c, 1.0));
+            // A box with a negative side, as a caller's arithmetic can make.
+            let r = Rect {
+                width: -5.0,
+                ..l.panel
+            };
+            rounded(&mut canvas, r, 12.0, c, None);
+        }
     }
 }
