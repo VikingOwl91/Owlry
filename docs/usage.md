@@ -101,7 +101,7 @@ with a notification, and the Right Arrow action menu is off.
 text=$(owlry -m emoji --print) && wtype -- "$text"
 
 # Clipboard history works the same way
-text=$(owlry -m clip --print) && wtype -- "$text"
+text=$(owlry -m clipboard --print) && wtype -- "$text"
 ```
 
 Clipboard entries that are not text (images) are refused. The shell's `$(...)`
