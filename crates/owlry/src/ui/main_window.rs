@@ -64,6 +64,8 @@ pub struct MainWindow {
     debounce_source: Rc<RefCell<Option<gtk4::glib::SourceId>>>,
     /// Whether we're in dmenu mode (stdin pipe input)
     is_dmenu_mode: bool,
+    /// `--print`: picking a result writes its text to stdout and exits
+    print_mode: bool,
     /// Provider display metadata from daemon (keyed by provider id)
     provider_descs: Rc<HashMap<String, ProviderDesc>>,
 }
@@ -75,6 +77,7 @@ impl MainWindow {
         backend: Rc<RefCell<SearchBackend>>,
         filter: Rc<RefCell<ProviderFilter>>,
         custom_prompt: Option<String>,
+        print_mode: bool,
     ) -> Self {
         let cfg = config.borrow();
 
@@ -226,6 +229,7 @@ impl MainWindow {
             lazy_state,
             debounce_source: Rc::new(RefCell::new(None)),
             is_dmenu_mode,
+            print_mode,
             provider_descs,
         };
 

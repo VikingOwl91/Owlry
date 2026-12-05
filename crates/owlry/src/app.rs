@@ -76,6 +76,7 @@ impl OwlryApp {
             backend.clone(),
             filter.clone(),
             args.prompt.clone(),
+            args.print,
         );
         debug!("startup: MainWindow built +{:.1?}", t0.elapsed());
 

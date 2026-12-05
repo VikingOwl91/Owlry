@@ -133,6 +133,7 @@ owlry                          UI, auto mode (default)
 owlry -m <mode>                UI, single-provider mode
 owlry --profile <name>         UI, named profile from config
 owlry -p <prompt>              custom prompt text
+owlry -m <mode> --print        print the picked result's text, do not run it
 
 owlry daemon                   run the daemon (alias: -d)
 owlry dmenu [-p <prompt>]      dmenu mode (reads stdin, prints selection)

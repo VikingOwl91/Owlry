@@ -238,6 +238,7 @@ impl MainWindow {
         let hints_label_for_activate = self.hints_label.clone();
         let search_entry_for_activate = self.search_entry.clone();
         let is_dmenu_mode_for_activate = self.is_dmenu_mode;
+        let print_mode_for_activate = self.print_mode;
 
         self.search_entry.connect_activate(move |entry| {
             // A typed command with arguments takes precedence over a fuzzy
@@ -246,6 +247,7 @@ impl MainWindow {
             // Keep this out of submenu/open-with state, where Enter has a
             // different meaning.
             if !is_dmenu_mode_for_activate
+                && !print_mode_for_activate
                 && !submenu_state_for_activate.borrow().active
                 && config_for_activate.borrow().providers.commands
                 && let Some(command) = launch::direct_command(&entry.text())
@@ -264,6 +266,23 @@ impl MainWindow {
                 let index = row.index() as usize;
                 let results = current_results_for_activate.borrow();
                 if let Some(item) = results.get(index) {
+                    // `--print`: write the item's text and leave, instead of
+                    // running, opening a submenu or an action.
+                    if print_mode_for_activate {
+                        match launch::print_selection(
+                            item,
+                            &config_for_activate.borrow(),
+                            &backend_for_activate,
+                        ) {
+                            Ok(()) => std::process::exit(0),
+                            Err(message) => {
+                                log::warn!("{message}");
+                                crate::notify::notify("Nothing to print", &message);
+                                return;
+                            }
+                        }
+                    }
+
                     // "Open with…" picker is active: the selected row is an
                     // application. Plain Enter opens the file once (no persist).
                     if let Some(ctx) = submenu_state_for_activate.borrow().open_with.clone() {
