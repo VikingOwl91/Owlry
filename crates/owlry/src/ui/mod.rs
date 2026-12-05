@@ -1,4 +1,5 @@
 pub mod actions;
+pub mod icon;
 pub mod labels;
 #[cfg(feature = "gtk-ui")]
 mod main_window;

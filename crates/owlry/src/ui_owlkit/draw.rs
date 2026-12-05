@@ -15,7 +15,8 @@ use owlkit::tiny_skia::{
 
 use super::model::{Model, Part};
 use super::palette::Palette;
-use crate::providers::{LaunchItem, ProviderType};
+use crate::providers::LaunchItem;
+use crate::ui::icon::{self, IconKind};
 use crate::ui::labels;
 
 /// Around the panel, and inside it (`.owlry-main`).
@@ -522,9 +523,8 @@ fn row(
 /// The row's icon, as the GTK row picks it: `text:` and emoji as text, a
 /// path as a file, a name from the icon theme, else the provider's default.
 fn icon_of(p: &mut Canvas<'_>, painter: &mut Painter, pen: &Pen<'_>, item: &LaunchItem, r: Rect) {
-    let name = match item.icon.as_deref() {
-        Some(t) if t.starts_with("text:") || !t.starts_with(|ch: char| ch.is_ascii()) => {
-            let t = t.strip_prefix("text:").unwrap_or(t);
+    let name = match item.icon.as_deref().map(icon::kind) {
+        Some(IconKind::Text(t)) => {
             let glyph = Style::plain(pen.px(GLYPH_ICON));
             painter.text(
                 p,
@@ -536,10 +536,9 @@ fn icon_of(p: &mut Canvas<'_>, painter: &mut Painter, pen: &Pen<'_>, item: &Laun
             );
             return;
         }
-        // Bundled GTK resources (`/org/owlry/...`) are not files.
-        Some(t) if t.starts_with("/org/owlry/") => default_icon(&item.provider),
-        Some(t) => t,
-        None => default_icon(&item.provider),
+        // The GTK client's bundled icons are GResources, not files.
+        Some(IconKind::Resource(_)) | None => icon::default_for(&item.provider),
+        Some(IconKind::Path(t) | IconKind::Name(t)) => t,
     };
     let px = r.width.round() as u32;
     let Some(pixmap) = painter.icons.get(name, px) else {
@@ -556,15 +555,6 @@ fn icon_of(p: &mut Canvas<'_>, painter: &mut Painter, pen: &Pen<'_>, item: &Laun
         Transform::identity(),
         None,
     );
-}
-
-fn default_icon(provider: &ProviderType) -> &'static str {
-    match provider {
-        ProviderType::Application => "application-x-executable-symbolic",
-        ProviderType::Command => "utilities-terminal-symbolic",
-        ProviderType::Dmenu => "view-list-symbolic",
-        ProviderType::Plugin(_) => "application-x-addon-symbolic",
-    }
 }
 
 fn with_alpha(c: Color, a: f32) -> Color {
