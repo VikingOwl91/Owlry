@@ -2065,8 +2065,8 @@ dependencies = [
 
 [[package]]
 name = "owlkit"
-version = "0.10.2"
-source = "git+https://somegit.dev/Owlibou/owlkit?tag=v0.10.2#d6f5a1d92e5b5b67b6ce71019931f255b59b672f"
+version = "0.12.0"
+source = "git+https://somegit.dev/Owlibou/owlkit?tag=v0.12.0#f0b3397f6c730b2d8a32f9559d83ad51ab4b9ad4"
 dependencies = [
  "chrono",
  "cosmic-text",
