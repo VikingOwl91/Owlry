@@ -1,4 +1,6 @@
 /target
+# Drawn by `just themes`; too big for the source tarball
+/docs/themes.png
 CLAUDE.md
 .worktrees/
 media.md

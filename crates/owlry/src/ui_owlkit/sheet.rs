@@ -1,6 +1,7 @@
 //! `docs/themes.png`: the client in every theme variant owlkit ships, as
-//! owlkit's sheet lays it out. `just themes` redraws it after a change to
-//! the client's look or to owlkit's themes. Fonts and icons are the ones
+//! owlkit's sheet lays it out. `just themes` draws it after a change to the
+//! client's look or to owlkit's themes; it is not committed (it would double
+//! the source tarball). Fonts and icons are the ones
 //! of the machine that draws it.
 
 use std::path::Path;
