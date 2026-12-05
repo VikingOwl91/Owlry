@@ -36,7 +36,7 @@ use wayland_client::{Connection, QueueHandle};
 use super::draw::{self, Painter};
 use super::model::{After, Cmd, Look, Model};
 use crate::providers::LaunchItem;
-use owlkit::kit::{Key, Mods, Press};
+use owlkit::kit::{Chord, Key, Mods, Press};
 
 use owlkit::clipboard::{self, Board, ClipboardHandler};
 
@@ -506,34 +506,29 @@ fn merge(mut bands: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
     out
 }
 
-/// A key press as the model's command: the field's keys (with Ctrl and
-/// Shift, Ctrl+A/C/X/V and the Copy, Cut and Paste keys) edit; Ctrl+1..9
-/// toggles a tab; the other chords do nothing; Tab cycles; the rest
-/// navigate. Right without Ctrl or Shift opens a result's actions, as in
-/// the GTK client; with them it moves the field's caret.
+/// A key press as the model's command: the field's keys, as owlkit's
+/// [`Key::of`] reads them (the editing keys with any modifier, Ctrl+A/C/X/V
+/// on any layout, the Copy, Cut and Paste keys, and text without a chord),
+/// edit; Ctrl+1..9 toggles a tab; the other chords do nothing; Tab cycles;
+/// the rest navigate. Right without Ctrl or Shift opens a result's actions,
+/// as in the GTK client; with them it moves the field's caret.
 fn cmd_of(e: KeyEvent, mods: &Modifiers) -> Option<Cmd> {
     let (ctrl, shift) = (mods.ctrl, mods.shift);
-    let field = match e.keysym {
-        Keysym::BackSpace => Some(Key::Backspace),
-        Keysym::Delete | Keysym::KP_Delete => Some(Key::Delete),
-        Keysym::Left | Keysym::KP_Left => Some(Key::Left),
-        Keysym::Right | Keysym::KP_Right if ctrl || shift => Some(Key::Right),
-        Keysym::Home | Keysym::KP_Home => Some(Key::Home),
-        Keysym::End | Keysym::KP_End => Some(Key::End),
-        Keysym::XF86_Copy => Some(Key::Copy),
-        Keysym::XF86_Cut => Some(Key::Cut),
-        Keysym::XF86_Paste => Some(Key::Paste),
-        Keysym::a | Keysym::A if ctrl => Some(Key::SelectAll),
-        Keysym::c | Keysym::C if ctrl => Some(Key::Copy),
-        Keysym::x | Keysym::X if ctrl => Some(Key::Cut),
-        Keysym::v | Keysym::V if ctrl => Some(Key::Paste),
-        _ => None,
+    let chord = Chord {
+        ctrl,
+        alt: mods.alt,
+        logo: mods.logo,
     };
-    if let Some(key) = field {
-        return Some(Cmd::Edit(Press {
-            mods: Mods { ctrl, shift },
-            ..Press::from(key)
-        }));
+    match Key::of(e.keysym.raw(), e.raw_code, e.utf8.as_deref(), chord) {
+        // The list's keys, not the field's.
+        None | Some(Key::Up | Key::Down | Key::Enter | Key::Escape) => {}
+        Some(Key::Right) if !(ctrl || shift) => {}
+        Some(key) => {
+            return Some(Cmd::Edit(Press {
+                mods: Mods { ctrl, shift },
+                ..Press::from(key)
+            }));
+        }
     }
     if ctrl {
         let (one, raw) = (Keysym::_1.raw(), e.keysym.raw());
@@ -541,8 +536,6 @@ fn cmd_of(e: KeyEvent, mods: &Modifiers) -> Option<Cmd> {
             .contains(&raw)
             .then(|| Cmd::Toggle((raw - one) as usize));
     }
-    // Alt and Super chords type nothing: they are the compositor's.
-    let chord = mods.alt || mods.logo;
     Some(match e.keysym {
         Keysym::Escape => Cmd::Escape,
         Keysym::Return | Keysym::KP_Enter => Cmd::Enter { shift },
@@ -551,11 +544,7 @@ fn cmd_of(e: KeyEvent, mods: &Modifiers) -> Option<Cmd> {
         Keysym::Right | Keysym::KP_Right => Cmd::Right,
         Keysym::Tab => Cmd::Cycle(!shift),
         Keysym::ISO_Left_Tab => Cmd::Cycle(false),
-        _ if chord => return None,
-        _ => match e.utf8 {
-            Some(t) if t.chars().any(|c| !c.is_control()) => Cmd::Edit(Press::from(Key::Text(t))),
-            _ => return None,
-        },
+        _ => return None,
     })
 }
 
@@ -919,5 +908,33 @@ mod tests {
             Some(Cmd::Edit(Press::from(Key::Text("a".into()))))
         );
         assert_eq!(cmd_of(press(Keysym::F5, None), &none), None);
+    }
+
+    #[test]
+    fn ctrl_c_copies_on_a_cyrillic_layout() {
+        // The C key (evdev 46) types Cyrillic_es there, not c.
+        let es = KeyEvent {
+            raw_code: 46,
+            ..press(Keysym::Cyrillic_es, Some("с"))
+        };
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        };
+        assert_eq!(
+            cmd_of(es.clone(), &ctrl),
+            Some(Cmd::Edit(Press {
+                mods: Mods {
+                    ctrl: true,
+                    shift: false
+                },
+                ..Press::from(Key::Copy)
+            }))
+        );
+        assert_eq!(
+            cmd_of(es, &Modifiers::default()),
+            Some(Cmd::Edit(Press::from(Key::Text("с".into())))),
+            "without Ctrl it types"
+        );
     }
 }
