@@ -286,9 +286,16 @@ impl Pen<'_> {
         v * self.s
     }
 
+    /// The appearance's text size less `less` logical pixels, in buffer
+    /// pixels, never below one: `font_size` is the user's and unchecked, and
+    /// a zero size panics the text stack.
+    fn size(&self, less: f32) -> f32 {
+        ((self.font - less) * self.s).max(1.0)
+    }
+
     /// Plain text `less` logical pixels smaller than the appearance's size.
     fn text(&self, less: f32) -> Style {
-        Style::plain((self.font - less) * self.s)
+        Style::plain(self.size(less))
     }
 }
 
@@ -458,7 +465,7 @@ fn row(
 
     let provider = item.provider.to_string();
     let badge_style = Style {
-        size: (pen.font - 4.0) * pen.s,
+        size: pen.size(4.0),
         weight: 600,
         spacing: pen.px(0.5),
     };
@@ -491,7 +498,7 @@ fn row(
         (pen.pal.text, pen.pal.text_secondary)
     };
     let name_style = Style {
-        size: pen.font * pen.s,
+        size: pen.size(0.0),
         weight: 500,
         spacing: 0.0,
     };
@@ -505,9 +512,9 @@ fn row(
         painter.text(p, name, line, name_style, name_c, Align::Left);
         return;
     };
-    let name_h = pen.font * pen.s * ROW_LINE;
+    let name_h = pen.size(0.0) * ROW_LINE;
     let desc_style = pen.text(2.0);
-    let desc_h = (pen.font - 2.0) * pen.s * ROW_LINE;
+    let desc_h = pen.size(2.0) * ROW_LINE;
     let top = r.y + (r.height - name_h - desc_h) / 2.0;
     let line = |y, height| Rect {
         x: tx,
@@ -638,6 +645,41 @@ mod tests {
                 ..l.panel
             };
             rounded(&mut canvas, r, 12.0, c, None);
+        }
+    }
+
+    #[test]
+    fn a_tiny_font_size_draws_without_panicking() {
+        use crate::providers::{ItemActivation, ItemSource, ProviderType};
+        let item = LaunchItem {
+            id: "htop".into(),
+            name: "htop".into(),
+            description: Some("Process viewer".into()),
+            icon: None,
+            provider: ProviderType::Command,
+            command: "htop".into(),
+            terminal: false,
+            activation: ItemActivation::Launch,
+            tags: Vec::new(),
+            source: ItemSource::Core,
+        };
+        let icons = Icons::new(owlkit::icons::Dirs::from_env(), "Adwaita");
+        let mut painter = Painter::load(icons);
+        let (w, h) = (600, 440);
+        for font_size in 0..=5 {
+            let palette = Palette::of(&owlkit::Variant::apex(owlkit::Flavor::Neon));
+            let mut m = Model::sample(palette, "ht", vec![item.clone()]);
+            m.config.appearance.font_size = font_size;
+            let mut pixmap = Pixmap::new(w, h).unwrap();
+            let mut canvas = Canvas::over(pixmap.data_mut(), w, h, 0, 0).unwrap();
+            frame(
+                &mut canvas,
+                &mut painter,
+                &mut m,
+                1.0,
+                (w as f32, h as f32),
+                true,
+            );
         }
     }
 }
