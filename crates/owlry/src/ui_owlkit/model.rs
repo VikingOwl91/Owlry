@@ -399,7 +399,13 @@ impl Model {
             self.relabel();
             return After::Search;
         }
-        After::Close(if self.dmenu || self.print { 1 } else { 0 })
+        After::Close(self.cancel_code())
+    }
+
+    /// The exit code of a close without a pick: 1 where a caller reads
+    /// stdout (dmenu, `--print`), as dmenu does, else 0.
+    pub fn cancel_code(&self) -> i32 {
+        if self.dmenu || self.print { 1 } else { 0 }
     }
 
     /// A submenu of `items` over the results, labelled as the GTK client

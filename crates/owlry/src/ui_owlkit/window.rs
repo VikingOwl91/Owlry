@@ -619,7 +619,10 @@ impl OutputHandler for App {
 
 impl LayerShellHandler for App {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
-        self.exit = Some(0);
+        // The compositor closed the overlay: a cancel, unless a pick already
+        // closed it.
+        let code = self.model.cancel_code();
+        self.exit.get_or_insert(code);
     }
 
     fn configure(
