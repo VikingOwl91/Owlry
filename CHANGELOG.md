@@ -35,15 +35,14 @@ User-facing changes for Owlry. Older releases are documented at
 
 ### Also in this release
 
-- The release is now built and tested by CI before anything is published, and
-  `owlry-git` shows the release's version on the AUR.
+- The release is now built and tested by CI before anything is published.
 - Dependencies are up to date: zbus 6, notify-rust 4.19, and fixes for the
   `url`, `rustix` and yanked-crate advisories. The `chrono` advisory stays
   accepted, as before (see `docs/dependency-audit.md`).
 - The build uses Rust 1.100.1 and no longer raises cargo 1.100's manifest
   warnings.
-- Two flaky tests are fixed: the launch scope test and the socket directory
-  mode test.
+- Three tests that failed on some machines or runs are fixed: the launch
+  process-name test, the scope test and the socket directory mode test.
 - For developers: the `bench-exit` feature and `scripts/bench-client` count a
   UI client's instructions from exec to the first frame, to results, or per
   keystroke.
