@@ -307,7 +307,6 @@ pub fn frame(
         panel(p, m, s, (w, h));
     }
     let l = Layout::of(s, (w, h));
-    m.keep_selected_in_view(l.rows);
     let pen = Pen {
         s,
         font: m.config.appearance.font_size as f32,

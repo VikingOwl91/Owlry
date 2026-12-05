@@ -264,6 +264,9 @@ impl App {
             return;
         }
         let size = self.scale.buffer_size(self.size);
+        let (w, h) = (size.0 as f32, size.1 as f32);
+        let rows = draw::Layout::of(self.scale.factor(), (w, h)).rows;
+        self.model.keep_selected_in_view(rows);
         let look = self.model.look();
         let bands = self.bands(&look, size);
         if bands.is_empty() {
