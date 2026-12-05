@@ -140,6 +140,8 @@ pub struct Model {
     pub top: usize,
     pub submenu: Option<Submenu>,
     pub dmenu: bool,
+    /// `--print`: picking a result writes its text to stdout and exits.
+    print: bool,
     prompt: Option<String>,
     pub mode: String,
     pub placeholder: String,
@@ -197,6 +199,7 @@ impl Model {
             top: 0,
             submenu: None,
             dmenu,
+            print: args.print,
             prompt: args.prompt.clone(),
             mode: String::new(),
             placeholder: String::new(),
@@ -332,7 +335,7 @@ impl Model {
             Cmd::Right => {
                 let acts = self
                     .selected_item()
-                    .filter(|_| self.submenu.is_none())
+                    .filter(|_| self.submenu.is_none() && !self.print)
                     .map(|item| (format!("{} — Actions", item.name), actions::for_item(item)));
                 match acts {
                     Some((title, items)) if !items.is_empty() => {
@@ -396,7 +399,7 @@ impl Model {
             self.relabel();
             return After::Search;
         }
-        After::Close(if self.dmenu { 1 } else { 0 })
+        After::Close(if self.dmenu || self.print { 1 } else { 0 })
     }
 
     /// A submenu of `items` over the results, labelled as the GTK client
@@ -447,6 +450,7 @@ impl Model {
     fn enter(&mut self, shift: bool) -> After {
         let close = After::Close(0);
         if !self.dmenu
+            && !self.print
             && self.submenu.is_none()
             && !shift
             && self.config.providers.commands
@@ -458,6 +462,9 @@ impl Model {
         let Some(item) = self.selected_item().cloned() else {
             return After::Same;
         };
+        if self.print {
+            return self.print_item(&item);
+        }
         if let Some(ctx) = self.submenu.as_ref().and_then(|s| s.open_with.clone()) {
             launch::pick_application(&item, &ctx, shift, &self.config);
             return close;
@@ -485,6 +492,19 @@ impl Model {
             close
         } else {
             self.changed()
+        }
+    }
+
+    /// `--print`: writes `item`'s text and closes, or says why it has none
+    /// and stays open.
+    fn print_item(&self, item: &LaunchItem) -> After {
+        match launch::print_selection(item, &self.config, &self.backend) {
+            Ok(()) => After::Close(0),
+            Err(message) => {
+                log::warn!("{message}");
+                crate::notify::notify("Nothing to print", &message);
+                After::Same
+            }
         }
     }
 
@@ -529,5 +549,35 @@ mod tests {
             c.changed(&a).collect::<Vec<_>>(),
             [Part::Header, Part::Hints]
         );
+    }
+
+    #[test]
+    fn print_mode_has_no_actions_and_cancels_with_1() {
+        use crate::providers::{ItemActivation, ItemSource, ProviderType};
+        let item = LaunchItem {
+            id: "htop".into(),
+            name: "htop".into(),
+            description: None,
+            icon: None,
+            provider: ProviderType::Command,
+            command: "htop".into(),
+            terminal: false,
+            activation: ItemActivation::Launch,
+            tags: Vec::new(),
+            source: ItemSource::Core,
+        };
+        let palette = || Palette::of(&owlkit::Variant::apex(owlkit::Flavor::Neon));
+        let mut m = Model::sample(palette(), "", vec![item.clone()]);
+        m.key(Cmd::Right);
+        assert!(
+            m.submenu.is_some(),
+            "the item has actions outside print mode"
+        );
+
+        let mut m = Model::sample(palette(), "", vec![item]);
+        m.print = true;
+        m.key(Cmd::Right);
+        assert!(m.submenu.is_none());
+        assert_eq!(m.key(Cmd::Escape).0, After::Close(1));
     }
 }
