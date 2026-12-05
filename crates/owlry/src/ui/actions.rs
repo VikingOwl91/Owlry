@@ -6,8 +6,8 @@
 
 use std::path::Path;
 
+use crate::launch;
 use crate::providers::{ItemActivation, ItemSource, LaunchItem, ProviderType};
-use crate::ui::MainWindow;
 
 pub fn for_item(item: &LaunchItem) -> Vec<LaunchItem> {
     if !item.activation.is_launch() || matches!(item.provider, ProviderType::Dmenu) {
@@ -63,7 +63,7 @@ fn primary_action(item: &LaunchItem) -> LaunchItem {
 
 fn application_actions(item: &LaunchItem, actions: &mut Vec<LaunchItem>) {
     let terminal_activation =
-        MainWindow::desktop_exec_activation(&item.id).unwrap_or_else(|| ItemActivation::Argv {
+        launch::desktop_exec_activation(&item.id).unwrap_or_else(|| ItemActivation::Argv {
             program: "gio".into(),
             args: vec!["launch".into(), item.id.clone()],
         });

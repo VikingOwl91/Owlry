@@ -7,7 +7,7 @@ privately instead of opening a public issue. The maintainer address is in
 
 ## Development setup
 
-The development toolchain is pinned in `rust-toolchain.toml` (Rust 1.97.1).
+The development toolchain is pinned in `rust-toolchain.toml` (Rust 1.100).
 The crate MSRV is Rust 1.90, declared in `crates/owlry/Cargo.toml`.
 
 System dependencies:

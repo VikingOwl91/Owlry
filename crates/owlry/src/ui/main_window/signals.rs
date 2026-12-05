@@ -1,29 +1,11 @@
-use super::launch::HandlerResolution;
 use super::results::INITIAL_RESULTS;
 use super::*;
-use crate::providers::CommandProvider;
+use crate::launch::{self, HandlerResolution};
+use crate::ui::labels;
 use crate::ui::submenu;
 
 /// Debounce delay for search input (milliseconds).
 const SEARCH_DEBOUNCE_MS: u64 = 50;
-
-/// How Enter should execute a typed command.
-#[derive(Debug)]
-enum DirectCommand {
-    /// Spawn without a shell. Used for the implicit `program args` form.
-    Argv(Vec<String>),
-    /// Run through `sh -c`. Only the explicit `:cmd` form takes this path.
-    Shell(String),
-}
-
-impl std::fmt::Display for DirectCommand {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            DirectCommand::Argv(argv) => write!(f, "{}", argv.join(" ")),
-            DirectCommand::Shell(command) => write!(f, "{command}"),
-        }
-    }
-}
 
 impl MainWindow {
     pub(super) fn setup_signals(&self) {
@@ -87,7 +69,7 @@ impl MainWindow {
                 f.set_prefix(parsed.prefix.clone());
             }
 
-            mode_label.set_label(&Self::mode_display_name(&filter.borrow(), &descs));
+            mode_label.set_label(&labels::mode_name(&filter.borrow(), &descs));
 
             if let Some(ref prefix) = parsed.prefix {
                 let prefix_name = match prefix {
@@ -200,6 +182,8 @@ impl MainWindow {
                                 lazy.all_results = items;
                                 lazy.displayed_count = initial_count;
                                 lazy.query = query_for_highlight;
+                                #[cfg(feature = "bench-exit")]
+                                crate::bench::results_shown(&raw_text_at_dispatch);
                                 log::debug!(
                                     "search: paint {} rows +{:.1?} | total dispatch→paint +{:.1?}",
                                     initial_count,
@@ -264,24 +248,9 @@ impl MainWindow {
             if !is_dmenu_mode_for_activate
                 && !submenu_state_for_activate.borrow().active
                 && config_for_activate.borrow().providers.commands
-                && let Some(command) = Self::direct_command_text(&entry.text())
+                && let Some(command) = launch::direct_command(&entry.text())
             {
-                let launch_result = match &command {
-                    DirectCommand::Argv(argv) => Self::launch_argv(
-                        &argv[0],
-                        &argv[1..],
-                        false,
-                        &config_for_activate.borrow(),
-                    ),
-                    DirectCommand::Shell(command) => {
-                        Self::launch_command(command, false, &config_for_activate.borrow())
-                    }
-                };
-                if let Err(e) = launch_result {
-                    let msg = format!("Failed to launch '{}': {}", command, e);
-                    log::error!("{}", msg);
-                    crate::notify::notify("Launch failed", &msg);
-                }
+                launch::run_direct(&command, &config_for_activate.borrow());
                 window_for_activate.close();
                 return;
             }
@@ -300,7 +269,7 @@ impl MainWindow {
                     if let Some(ctx) = submenu_state_for_activate.borrow().open_with.clone() {
                         let app = item.clone();
                         drop(results);
-                        Self::pick_application(&app, &ctx, false, &config_for_activate.borrow());
+                        launch::pick_application(&app, &ctx, false, &config_for_activate.borrow());
                         if is_dmenu_mode_for_activate {
                             std::process::exit(0);
                         }
@@ -310,9 +279,9 @@ impl MainWindow {
 
                     // A file whose type has no associated application: offer the
                     // picker instead of the silent notify-only fallback.
-                    if let Some(path) = Self::filesearch_open_path(item)
+                    if let Some(path) = launch::filesearch_open_path(item)
                         && matches!(
-                            Self::resolve_default_handler(&path),
+                            launch::resolve_default_handler(&path),
                             HandlerResolution::NoAssociation
                         )
                     {
@@ -359,7 +328,7 @@ impl MainWindow {
                         let results = current_results_for_activate.borrow();
                         if let Some(item) = results.get(index).cloned() {
                             drop(results);
-                            let should_close = Self::handle_item_action(
+                            let should_close = launch::handle_item_action(
                                 &item,
                                 &config_for_activate.borrow(),
                                 &backend_for_activate,
@@ -407,9 +376,9 @@ impl MainWindow {
                         f.disable(ptype.clone());
                     }
                 }
-                mode_label.set_label(&Self::mode_display_name(&filter.borrow(), &descs));
+                mode_label.set_label(&labels::mode_name(&filter.borrow(), &descs));
                 search_entry
-                    .set_placeholder_text(Some(&Self::build_placeholder(&filter.borrow(), &descs)));
+                    .set_placeholder_text(Some(&labels::placeholder(&filter.borrow(), &descs)));
                 search_entry.emit_by_name::<()>("changed", &[]);
             });
         }
@@ -437,16 +406,16 @@ impl MainWindow {
                 if let Some(ctx) = submenu_state.borrow().open_with.clone() {
                     let app = item.clone();
                     drop(results);
-                    Self::pick_application(&app, &ctx, false, &config.borrow());
+                    launch::pick_application(&app, &ctx, false, &config.borrow());
                     window.close();
                     return;
                 }
 
                 // A file with no associated application: open the picker rather
                 // than the notify-only fallback, matching the Enter path.
-                if let Some(path) = Self::filesearch_open_path(item)
+                if let Some(path) = launch::filesearch_open_path(item)
                     && matches!(
-                        Self::resolve_default_handler(&path),
+                        launch::resolve_default_handler(&path),
                         HandlerResolution::NoAssociation
                     )
                 {
@@ -494,7 +463,7 @@ impl MainWindow {
                     if let Some(item) = results.get(index).cloned() {
                         drop(results);
                         let should_close =
-                            Self::handle_item_action(&item, &config.borrow(), &backend);
+                            launch::handle_item_action(&item, &config.borrow(), &backend);
                         if should_close {
                             window.close();
                         } else {
@@ -505,99 +474,5 @@ impl MainWindow {
                 }
             }
         });
-    }
-
-    /// Return the command payload for a user-entered direct command.
-    ///
-    /// Bare queries remain normal fuzzy searches unless their first token is
-    /// an executable and there is at least one argument. `:cmd` is accepted as
-    /// an explicit equivalent; other prefixes keep their existing behavior.
-    fn direct_command_text(raw: &str) -> Option<DirectCommand> {
-        // `:shell` is the explicit opt-in to shell semantics. `:cmd` keeps
-        // its historical role as a PATH-command filter; it does not imply a
-        // shell and still goes through the argv parser below.
-        let trimmed = raw.trim_start();
-        if let Some(command) = trimmed.strip_prefix(":shell ") {
-            let command = command.trim();
-            return (!command.is_empty()).then(|| DirectCommand::Shell(command.to_string()));
-        }
-
-        let parsed = ProviderFilter::parse_query(raw);
-        let command = parsed.query.trim();
-        if command.is_empty() {
-            return None;
-        }
-        if parsed.prefix.is_some() && parsed.prefix != Some(ProviderType::Command) {
-            return None;
-        }
-
-        let argv = crate::command_line::split_words_strict(command).ok()?;
-        if !CommandProvider::is_direct_argv(&argv) {
-            return None;
-        }
-        Some(DirectCommand::Argv(argv))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn direct_command_text_accepts_bare_command_with_arguments() {
-        match MainWindow::direct_command_text("printf hello") {
-            Some(DirectCommand::Argv(argv)) => {
-                assert_eq!(argv, vec!["printf", "hello"]);
-            }
-            other => panic!("expected argv, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn direct_command_text_accepts_a_quoted_executable_path() {
-        match MainWindow::direct_command_text(r#""/bin/echo" hello"#) {
-            Some(DirectCommand::Argv(argv)) => assert_eq!(argv, vec!["/bin/echo", "hello"]),
-            other => panic!("expected argv, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn direct_command_text_keeps_cmd_prefix_as_a_filter() {
-        match MainWindow::direct_command_text(":cmd printf hello") {
-            Some(DirectCommand::Argv(argv)) => assert_eq!(argv, vec!["printf", "hello"]),
-            _ => panic!("expected argv from the :cmd filter"),
-        }
-    }
-
-    #[test]
-    fn direct_command_text_accepts_shell_prefix_as_explicit_shell() {
-        match MainWindow::direct_command_text(":shell printf hello; echo done") {
-            Some(DirectCommand::Shell(command)) => {
-                assert_eq!(command, "printf hello; echo done")
-            }
-            _ => panic!("expected shell command"),
-        }
-    }
-
-    #[test]
-    fn direct_command_text_rejects_shell_syntax_without_the_shell_prefix() {
-        for line in [
-            "printf hi; touch /tmp/pwned",
-            "printf hi && touch /tmp/pwned",
-            "printf $(id)",
-            ":cmd printf hi; touch /tmp/pwned",
-        ] {
-            assert!(
-                MainWindow::direct_command_text(line).is_none(),
-                "accepted shell syntax in implicit mode: {line:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn direct_command_text_keeps_other_prefixes_as_searches() {
-        assert!(MainWindow::direct_command_text(":app printf hello").is_none());
-        assert!(MainWindow::direct_command_text("unknown-command hello").is_none());
-        assert!(MainWindow::direct_command_text("printf").is_none());
     }
 }

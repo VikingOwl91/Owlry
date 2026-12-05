@@ -1,5 +1,7 @@
 use super::*;
+use crate::launch;
 use crate::ui::actions;
+use crate::ui::labels;
 use gtk4::gdk::Key;
 use gtk4::{EventControllerKey, ListBoxRow};
 use log::info;
@@ -112,9 +114,9 @@ impl MainWindow {
         };
 
         // Restore UI
-        mode_label.set_label(&Self::mode_display_name(&filter.borrow(), descs));
-        hints_label.set_label(&Self::build_hints(&config.borrow().providers));
-        search_entry.set_placeholder_text(Some(&Self::build_placeholder(&filter.borrow(), descs)));
+        mode_label.set_label(&labels::mode_name(&filter.borrow(), descs));
+        hints_label.set_label(&labels::hints(&config.borrow().providers));
+        search_entry.set_placeholder_text(Some(&labels::placeholder(&filter.borrow(), descs)));
         search_entry.set_text(&saved_search);
 
         // Trigger refresh by emitting changed signal
@@ -357,7 +359,7 @@ impl MainWindow {
                         let Some(app) = current_results.borrow().get(index).cloned() else {
                             return gtk4::glib::Propagation::Stop;
                         };
-                        Self::pick_application(&app, &ctx, true, &config.borrow());
+                        launch::pick_application(&app, &ctx, true, &config.borrow());
                         if is_dmenu_mode {
                             std::process::exit(0);
                         }
@@ -369,7 +371,7 @@ impl MainWindow {
                     let path = current_results
                         .borrow()
                         .get(index)
-                        .and_then(Self::filesearch_open_path);
+                        .and_then(launch::filesearch_open_path);
                     if let Some(path) = path {
                         Self::enter_open_with_picker(
                             &backend,
@@ -407,94 +409,16 @@ impl MainWindow {
         if tab_order.is_empty() {
             return;
         }
-
-        let current = filter.borrow().enabled_providers();
-        let show_all = filter.borrow().show_all_tab();
-        // With the All view hidden the cycle is the tabs alone, so a launch
-        // that is somehow showing several at once still has to collapse to a
-        // single tab rather than being read as "currently All".
-        let all_enabled = show_all && current.len() == tab_order.len();
-
-        // Cycle: All -> Provider1 -> Provider2 -> ... -> ProviderN -> All
-        // In "All" mode (all providers enabled), we go to first provider (forward) or last (backward)
-        // In single-provider mode, we go to next provider or back to All at the boundary
-        if all_enabled {
-            // Currently showing all, go to first (forward) or last (backward) single provider
-            let next = if forward {
-                tab_order[0].clone()
-            } else {
-                tab_order[tab_order.len() - 1].clone()
-            };
-            {
-                let mut f = filter.borrow_mut();
-                f.set_single_mode(next.clone());
-            }
-            for (ptype, button) in buttons.borrow().iter() {
-                button.set_active(ptype == &next);
-            }
-        } else if current.len() == 1 {
-            let idx = tab_order.iter().position(|p| p == &current[0]).unwrap_or(0);
-            let at_boundary = if forward {
-                idx == tab_order.len() - 1
-            } else {
-                idx == 0
-            };
-
-            if at_boundary && !show_all {
-                // No All view to fall back to: wrap straight around.
-                let next = if forward {
-                    tab_order[0].clone()
-                } else {
-                    tab_order[tab_order.len() - 1].clone()
-                };
-                {
-                    let mut f = filter.borrow_mut();
-                    f.set_single_mode(next.clone());
-                }
-                for (ptype, button) in buttons.borrow().iter() {
-                    button.set_active(ptype == &next);
-                }
-            } else if at_boundary {
-                // At boundary, go back to "All" mode
-                {
-                    let mut f = filter.borrow_mut();
-                    for provider in tab_order {
-                        f.enable(provider.clone());
-                    }
-                    f.restore_all_mode();
-                }
-                for button in buttons.borrow().values() {
-                    button.set_active(true);
-                }
-            } else {
-                // Move to next/previous provider
-                let next = if forward {
-                    tab_order[idx + 1].clone()
-                } else {
-                    tab_order[idx - 1].clone()
-                };
-                {
-                    let mut f = filter.borrow_mut();
-                    f.set_single_mode(next.clone());
-                }
-                for (ptype, button) in buttons.borrow().iter() {
-                    button.set_active(ptype == &next);
-                }
-            }
-        } else {
-            // Some but not all providers enabled - go to first provider
-            let next = tab_order[0].clone();
-            {
-                let mut f = filter.borrow_mut();
-                f.set_single_mode(next.clone());
-            }
-            for (ptype, button) in buttons.borrow().iter() {
-                button.set_active(ptype == &next);
-            }
+        filter.borrow_mut().cycle(tab_order, forward);
+        for (ptype, button) in buttons.borrow().iter() {
+            // Bound first: set_active emits `toggled`, whose handler borrows
+            // the filter mutably.
+            let on = filter.borrow().is_enabled(ptype.clone());
+            button.set_active(on);
         }
 
-        mode_label.set_label(&Self::mode_display_name(&filter.borrow(), descs));
-        entry.set_placeholder_text(Some(&Self::build_placeholder(&filter.borrow(), descs)));
+        mode_label.set_label(&labels::mode_name(&filter.borrow(), descs));
+        entry.set_placeholder_text(Some(&labels::placeholder(&filter.borrow(), descs)));
         entry.emit_by_name::<()>("changed", &[]);
     }
 
@@ -515,8 +439,8 @@ impl MainWindow {
             button.set_active(filter.borrow().is_enabled(provider));
         }
 
-        mode_label.set_label(&Self::mode_display_name(&filter.borrow(), descs));
-        entry.set_placeholder_text(Some(&Self::build_placeholder(&filter.borrow(), descs)));
+        mode_label.set_label(&labels::mode_name(&filter.borrow(), descs));
+        entry.set_placeholder_text(Some(&labels::placeholder(&filter.borrow(), descs)));
         entry.emit_by_name::<()>("changed", &[]);
     }
 }
