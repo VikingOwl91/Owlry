@@ -264,6 +264,59 @@ pub enum ProviderType {
     Plugin(String),
 }
 
+/// Short names for the built-in plugin providers, each mapped to the
+/// provider's type id. One table for the `:name` search prefixes and for the
+/// names a user writes in `--mode`, a profile or the tab list.
+pub(crate) const PLUGIN_ALIASES: &[(&str, &str)] = &[
+    ("bm", "bookmarks"),
+    ("bookmark", "bookmarks"),
+    ("bookmarks", "bookmarks"),
+    ("calc", "calc"),
+    ("calculator", "calc"),
+    ("clip", "clipboard"),
+    ("clipboard", "clipboard"),
+    ("emoji", "emoji"),
+    ("emojis", "emoji"),
+    ("rofimoji", "rofimoji"),
+    ("chars", "rofimoji"),
+    ("characters", "rofimoji"),
+    ("kaomoji", "rofimoji"),
+    ("file", "filesearch"),
+    ("files", "filesearch"),
+    ("find", "filesearch"),
+    ("script", "scripts"),
+    ("scripts", "scripts"),
+    ("ssh", "ssh"),
+    ("sys", "power"),
+    ("system", "power"),
+    ("power", "power"),
+    ("uuctl", "uuctl"),
+    ("systemd", "uuctl"),
+    ("web", "websearch"),
+    ("search", "websearch"),
+    ("config", "config"),
+    ("settings", "config"),
+    ("conv", "conv"),
+    ("converter", "conv"),
+];
+
+impl ProviderType {
+    /// The provider a user names in `--mode`, a profile or the tab list:
+    /// core names and the [`PLUGIN_ALIASES`] short names (`clip`, `web`,
+    /// `file`, …) resolve to their provider, anything else is taken as a
+    /// provider id. Ids on the wire go through `FromStr`, which leaves a
+    /// script provider's id alone even when it reads like a short name.
+    pub fn from_mode_name(name: &str) -> Self {
+        let name = name.to_lowercase();
+        match PLUGIN_ALIASES.iter().find(|(alias, _)| *alias == name) {
+            Some((_, type_id)) => ProviderType::Plugin((*type_id).to_string()),
+            None => name
+                .parse()
+                .unwrap_or_else(|_| ProviderType::Plugin(name.clone())),
+        }
+    }
+}
+
 impl std::str::FromStr for ProviderType {
     type Err = String;
 

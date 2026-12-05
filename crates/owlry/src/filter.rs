@@ -75,7 +75,7 @@ impl ProviderFilter {
             // by general.tabs. Falls back to Application + Command if empty.
             let mut set = dedup(
                 tabs.iter()
-                    .map(|s| Self::mode_string_to_provider_type(s))
+                    .map(|s| ProviderType::from_mode_name(s))
                     .collect(),
             );
             if set.is_empty() {
@@ -288,40 +288,6 @@ impl ProviderFilter {
             ("command", ProviderType::Command),
         ];
 
-        // Plugin prefixes — each entry maps to a plugin type_id
-        let plugin_prefixes: &[(&str, &str)] = &[
-            ("bm", "bookmarks"),
-            ("bookmark", "bookmarks"),
-            ("bookmarks", "bookmarks"),
-            ("calc", "calc"),
-            ("calculator", "calc"),
-            ("clip", "clipboard"),
-            ("clipboard", "clipboard"),
-            ("emoji", "emoji"),
-            ("emojis", "emoji"),
-            ("rofimoji", "rofimoji"),
-            ("chars", "rofimoji"),
-            ("characters", "rofimoji"),
-            ("kaomoji", "rofimoji"),
-            ("file", "filesearch"),
-            ("files", "filesearch"),
-            ("find", "filesearch"),
-            ("script", "scripts"),
-            ("scripts", "scripts"),
-            ("ssh", "ssh"),
-            ("sys", "power"),
-            ("system", "power"),
-            ("power", "power"),
-            ("uuctl", "uuctl"),
-            ("systemd", "uuctl"),
-            ("web", "websearch"),
-            ("search", "websearch"),
-            ("config", "config"),
-            ("settings", "config"),
-            ("conv", "conv"),
-            ("converter", "conv"),
-        ];
-
         // Single-pass: try each core prefix as both full (":name query") and partial (":name")
         for (name, provider) in core_prefixes {
             let with_space = format!(":{} ", name);
@@ -353,7 +319,7 @@ impl ProviderFilter {
         }
 
         // Single-pass: try each plugin prefix as both full and partial
-        for (name, type_id) in plugin_prefixes {
+        for (name, type_id) in crate::providers::PLUGIN_ALIASES {
             let with_space = format!(":{} ", name);
             if let Some(rest) = trimmed.strip_prefix(with_space.as_str()) {
                 let provider = ProviderType::Plugin(type_id.to_string());
@@ -477,7 +443,7 @@ impl ProviderFilter {
             // CLI --mode or --profile specified explicit modes
             let provider_types: Vec<ProviderType> = modes
                 .iter()
-                .map(|s| ProviderFilter::mode_string_to_provider_type(s))
+                .map(|s| ProviderType::from_mode_name(s))
                 .collect();
             let tabs = &config.general.tabs.clone();
             if provider_types.len() == 1 {
