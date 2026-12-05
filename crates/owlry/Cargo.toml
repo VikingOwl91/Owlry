@@ -108,7 +108,8 @@ default = ["systemd", "gtk-ui"]
 gtk-ui = ["dep:gtk4", "dep:gtk4-layer-shell", "dep:glib-build-tools"]
 
 # The owlkit client, experimental: chosen with OWLRY_UI=owlkit when GTK is
-# built in too, the only UI when it is not. Never part of `full` yet.
+# built in too, the only UI when it is not. Never part of `full` yet. Build
+# it with `--profile release-owlkit` (see the workspace Cargo.toml).
 owlkit-ui = ["dep:owlkit", "dep:smithay-client-toolkit", "dep:wayland-client", "dep:calloop"]
 
 # Enable verbose debug logging (for development/testing builds)
