@@ -264,8 +264,16 @@ class Rig:
             self.mango.wait(10)
         if self.args.keep:
             print(f"rig kept: {self.root}", file=sys.stderr)
-        else:
+            return
+        # gvfsd-fuse, started on the rig's bus, lets go of its mount point
+        # ($XDG_RUNTIME_DIR/gvfs) a moment after the bus ends: until then the
+        # directory cannot go, so try again for a few seconds.
+        for _ in range(50):
             shutil.rmtree(self.root, ignore_errors=True)
+            if not self.root.exists():
+                return
+            time.sleep(0.1)
+        print(f"rig left behind: {self.root}", file=sys.stderr)
 
 
 def count_run(rig, exit_point):
