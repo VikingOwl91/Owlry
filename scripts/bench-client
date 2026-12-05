@@ -6,10 +6,18 @@
 # $OWLRY_SOCKET. Instruction counts, not wall-clock time: they stay stable
 # when a disk or the rest of the machine does not.
 #
-# The client must be built with `--features full,bench-exit`: it exits after
+# The client must be built with the `bench-exit` feature: it exits after
 # the frame $OWLRY_BENCH_EXIT names (see crates/owlry/src/bench.rs), so a
 # whole-process count covers exactly that span. Any client that honours the
 # same variable can be measured the same way.
+#
+# The owlkit client needs the release-owlkit profile (opt-level 3); at the
+# release profile's "z" it is the slow binary:
+#   cargo build --profile release-owlkit --features full,owlkit-ui,bench-exit
+#   -> target/release-owlkit/owlry (the default --client), with
+#      --env OWLRY_UI=owlkit
+# The GTK client as shipped:
+#   cargo build --release --features full,bench-exit -> target/release/owlry
 #
 # Metrics:
 #   first-frame  exec -> first painted frame (perf stat over the whole run)
@@ -26,8 +34,9 @@
 # keyboard. Nothing in it can reach the host session: a seal check runs
 # first and the run stops if `systemctl --user` can connect.
 #
-# Usage: scripts/bench-client --client target/release/owlry \
-#            --vkbd PATH/owlock-vkbd [--runs 10] [--out result.json]
+# Usage: scripts/bench-client --client target/release-owlkit/owlry \
+#            --env OWLRY_UI=owlkit --vkbd PATH/owlock-vkbd [--runs 10] \
+#            [--out result.json]
 #        scripts/bench-client --client ... --vkbd ... --pixel-check
 #        scripts/bench-client --selftest
 #
@@ -399,7 +408,7 @@ def gsk_renderer(rig):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--client", default="target/release/owlry")
+    ap.add_argument("--client", default="target/release-owlkit/owlry")
     ap.add_argument("--daemon", help="daemon binary (default: --client)")
     ap.add_argument("--vkbd", help="owlock-vkbd binary (owlock's crates/owlock-vkbd)")
     ap.add_argument("--runs", type=int, default=10)
