@@ -454,7 +454,7 @@ impl App {
     }
 
     fn key(&mut self, event: KeyEvent) {
-        if let Some(cmd) = cmd_of(&event, &self.mods) {
+        if let Some(cmd) = cmd_of(event, &self.mods) {
             let after = self.model.key(cmd);
             let asked = std::mem::take(&mut self.model.clip);
             clipboard::request(self, asked);
@@ -509,7 +509,7 @@ fn merge(mut bands: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
 /// toggles a tab; the other chords do nothing; Tab cycles; the rest
 /// navigate. Right without Ctrl or Shift opens a result's actions, as in
 /// the GTK client; with them it moves the field's caret.
-fn cmd_of(e: &KeyEvent, mods: &Modifiers) -> Option<Cmd> {
+fn cmd_of(e: KeyEvent, mods: &Modifiers) -> Option<Cmd> {
     let (ctrl, shift) = (mods.ctrl, mods.shift);
     let field = match e.keysym {
         Keysym::BackSpace => Some(Key::Backspace),
@@ -533,12 +533,14 @@ fn cmd_of(e: &KeyEvent, mods: &Modifiers) -> Option<Cmd> {
             ..Press::from(key)
         }));
     }
-    let raw = e.keysym.raw();
     if ctrl {
-        return (0x31..=0x39)
+        let (one, raw) = (Keysym::_1.raw(), e.keysym.raw());
+        return (one..=Keysym::_9.raw())
             .contains(&raw)
-            .then(|| Cmd::Toggle((raw - 0x31) as usize));
+            .then(|| Cmd::Toggle((raw - one) as usize));
     }
+    // Alt and Super chords type nothing: they are the compositor's.
+    let chord = mods.alt || mods.logo;
     Some(match e.keysym {
         Keysym::Escape => Cmd::Escape,
         Keysym::Return | Keysym::KP_Enter => Cmd::Enter { shift },
@@ -547,11 +549,9 @@ fn cmd_of(e: &KeyEvent, mods: &Modifiers) -> Option<Cmd> {
         Keysym::Right | Keysym::KP_Right => Cmd::Right,
         Keysym::Tab => Cmd::Cycle(!shift),
         Keysym::ISO_Left_Tab => Cmd::Cycle(false),
-        _ if mods.alt || mods.logo => return None,
-        _ => match &e.utf8 {
-            Some(t) if t.chars().any(|c| !c.is_control()) => {
-                Cmd::Edit(Press::from(Key::Text(t.clone())))
-            }
+        _ if chord => return None,
+        _ => match e.utf8 {
+            Some(t) if t.chars().any(|c| !c.is_control()) => Cmd::Edit(Press::from(Key::Text(t))),
             _ => return None,
         },
     })
@@ -859,11 +859,11 @@ mod tests {
             ..Modifiers::default()
         };
         assert_eq!(
-            cmd_of(&press(Keysym::_3, Some("3")), &ctrl),
+            cmd_of(press(Keysym::_3, Some("3")), &ctrl),
             Some(Cmd::Toggle(2))
         );
         assert_eq!(
-            cmd_of(&press(Keysym::q, Some("q")), &ctrl),
+            cmd_of(press(Keysym::q, Some("q")), &ctrl),
             None,
             "other chords do nothing"
         );
@@ -874,12 +874,12 @@ mod tests {
             }))
         };
         assert_eq!(
-            cmd_of(&press(Keysym::a, Some("a")), &ctrl),
+            cmd_of(press(Keysym::a, Some("a")), &ctrl),
             with(Key::SelectAll, true, false)
         );
         assert_eq!(
             cmd_of(
-                &press(Keysym::V, Some("V")),
+                press(Keysym::V, Some("V")),
                 &Modifiers {
                     shift: true,
                     ..ctrl
@@ -888,34 +888,34 @@ mod tests {
             with(Key::Paste, true, true)
         );
         assert_eq!(
-            cmd_of(&press(Keysym::Left, None), &shift),
+            cmd_of(press(Keysym::Left, None), &shift),
             with(Key::Left, false, true)
         );
         assert_eq!(
-            cmd_of(&press(Keysym::Right, None), &none),
+            cmd_of(press(Keysym::Right, None), &none),
             Some(Cmd::Right),
             "plain Right is the actions'"
         );
         assert_eq!(
-            cmd_of(&press(Keysym::Right, None), &ctrl),
+            cmd_of(press(Keysym::Right, None), &ctrl),
             with(Key::Right, true, false)
         );
         assert_eq!(
-            cmd_of(&press(Keysym::Tab, None), &none),
+            cmd_of(press(Keysym::Tab, None), &none),
             Some(Cmd::Cycle(true))
         );
         assert_eq!(
-            cmd_of(&press(Keysym::Tab, None), &shift),
+            cmd_of(press(Keysym::Tab, None), &shift),
             Some(Cmd::Cycle(false))
         );
         assert_eq!(
-            cmd_of(&press(Keysym::Return, None), &shift),
+            cmd_of(press(Keysym::Return, None), &shift),
             Some(Cmd::Enter { shift: true })
         );
         assert_eq!(
-            cmd_of(&press(Keysym::a, Some("a")), &none),
+            cmd_of(press(Keysym::a, Some("a")), &none),
             Some(Cmd::Edit(Press::from(Key::Text("a".into()))))
         );
-        assert_eq!(cmd_of(&press(Keysym::F5, None), &none), None);
+        assert_eq!(cmd_of(press(Keysym::F5, None), &none), None);
     }
 }
