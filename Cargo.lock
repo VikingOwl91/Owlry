@@ -1743,7 +1743,7 @@ dependencies = [
 
 [[package]]
 name = "owlry"
-version = "2.8.2"
+version = "2.9.0"
 dependencies = [
  "chrono",
  "clap",
