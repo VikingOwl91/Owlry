@@ -278,15 +278,19 @@ impl Model {
                 self.selected = self.selected.saturating_sub(1);
                 After::Redraw
             }
-            Cmd::Right => match self.selected_item().filter(|_| self.submenu.is_none()) {
-                Some(item) if !actions::for_item(item).is_empty() => {
-                    let title = format!("{} — Actions", item.name);
-                    let items = actions::for_item(item);
-                    self.enter_actions(title, items);
-                    After::Redraw
+            Cmd::Right => {
+                let acts = self
+                    .selected_item()
+                    .filter(|_| self.submenu.is_none())
+                    .map(|item| (format!("{} — Actions", item.name), actions::for_item(item)));
+                match acts {
+                    Some((title, items)) if !items.is_empty() => {
+                        self.enter_actions(title, items);
+                        After::Redraw
+                    }
+                    _ => self.key(Cmd::Edit(Press::from(Key::Right))),
                 }
-                _ => self.key(Cmd::Edit(Press::from(Key::Right))),
-            },
+            }
             Cmd::Cycle(forward) if self.submenu.is_none() => {
                 self.filter.cycle(&self.tab_order, forward);
                 self.relabel();
