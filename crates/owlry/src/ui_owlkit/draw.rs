@@ -260,28 +260,9 @@ pub fn frame(
     let reach = REACH * s;
     let (x, inner_w) = (l.header.x, l.header.width);
 
-    // The mode pill, left; the tabs, right.
+    // The tabs, right; the mode pill, left, in the room they leave.
     if p.near(l.header, reach) {
         let y = l.header.y;
-        let mode_style = Style::plain((font - 2.0) * s);
-        // A pixel of slack: shaped to its own width exactly, a line can round
-        // over and end in an ellipsis.
-        let mode_w = painter.width(&m.mode, mode_style).ceil() + 1.0 + 24.0 * s;
-        let mode_r = Rect {
-            x,
-            y,
-            width: mode_w,
-            height: HEADER * s,
-        };
-        rounded(p, mode_r, 6.0 * s, with_alpha(accent, 0.15), None);
-        painter.text(
-            p,
-            Text::Once(&m.mode),
-            inset(mode_r, 12.0 * s),
-            mode_style,
-            accent,
-            Align::Left,
-        );
         let tab_style = Style::plain((font - 3.0) * s);
         let mut tx = x + inner_w;
         for (i, ptype) in m.tab_order.iter().enumerate().rev() {
@@ -319,6 +300,27 @@ pub fn frame(
             );
             tx -= 4.0 * s;
         }
+        let mode_style = Style::plain((font - 2.0) * s);
+        // A pixel of slack: shaped to its own width exactly, a line can round
+        // over and end in an ellipsis. At most the room the tabs leave, so a
+        // long submenu title ends in an ellipsis instead of running under them.
+        let mode_w =
+            (painter.width(&m.mode, mode_style).ceil() + 1.0 + 24.0 * s).min((tx - x).max(0.0));
+        let mode_r = Rect {
+            x,
+            y,
+            width: mode_w,
+            height: HEADER * s,
+        };
+        rounded(p, mode_r, 6.0 * s, with_alpha(accent, 0.15), None);
+        painter.text(
+            p,
+            Text::Once(&m.mode),
+            inset(mode_r, 12.0 * s),
+            mode_style,
+            accent,
+            Align::Left,
+        );
     }
 
     // The search field, focused.
