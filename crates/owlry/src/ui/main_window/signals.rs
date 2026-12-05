@@ -174,7 +174,6 @@ impl MainWindow {
                                 lazy.all_results = items;
                                 lazy.displayed_count = initial_count;
                                 lazy.query = query_for_highlight;
-                                #[cfg(feature = "bench-exit")]
                                 crate::bench::results_shown(&raw_text_at_dispatch);
                                 log::debug!(
                                     "search: paint {} rows +{:.1?} | total dispatch→paint +{:.1?}",

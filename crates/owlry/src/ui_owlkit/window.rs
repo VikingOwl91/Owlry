@@ -67,8 +67,8 @@ impl Ground {
     /// end at `split`, and one row stands for all between.
     fn paint(
         (w, h): (u32, u32),
+        scale: Scale,
         split: (u32, u32),
-        key: (u32, u32, Scale),
         mut paint: impl FnMut(&mut Canvas<'_>),
     ) -> Ground {
         let stride = w as usize * 4;
@@ -90,7 +90,7 @@ impl Ground {
             Vec::new()
         };
         Ground {
-            key,
+            key: (w, h, scale),
             top: rows(0, split.0),
             middle,
             bottom: rows(split.1, h),
@@ -113,16 +113,6 @@ impl Ground {
             row.copy_from_slice(src);
         }
     }
-}
-
-/// Whether the bench asked for every frame painted from nothing: then the
-/// panel is painted too, so the pixel check compares the kept rows with a
-/// panel actually painted.
-fn paint_panel_always() -> bool {
-    #[cfg(feature = "bench-exit")]
-    return crate::bench::full_repaint();
-    #[cfg(not(feature = "bench-exit"))]
-    false
 }
 
 /// The last frame painted, kept so the next repaints only what changed.
@@ -190,7 +180,6 @@ pub fn run(model: Model, painter: Painter) -> Result<i32, String> {
             if let Some((n, items)) = answer
                 && app.model.results_for(n, items)
             {
-                #[cfg(feature = "bench-exit")]
                 crate::bench::results_shown(app.model.edit.text());
                 app.redraw();
             }
@@ -253,7 +242,6 @@ pub fn run(model: Model, painter: Painter) -> Result<i32, String> {
     // The first results go out with the first frame, while the compositor
     // answers the surface's first commit.
     app.model.initial_search();
-    #[cfg(feature = "bench-exit")]
     crate::bench::results_shown("");
 
     while app.exit.is_none() {
@@ -275,15 +263,28 @@ impl App {
             self.dirty = true;
             return;
         }
-        let (w, h) = self.scale.buffer_size(self.size);
-        let s = self.scale.factor();
+        let size = self.scale.buffer_size(self.size);
         let look = self.model.look();
-        #[cfg(feature = "bench-exit")]
-        if crate::bench::full_repaint() {
-            self.kept = None;
+        let bands = self.bands(&look, size);
+        if bands.is_empty() {
+            return;
         }
-        // All of a new size or scale; else the bands of the parts that changed.
-        let bands = match &self.kept {
+        self.paint(&bands, size);
+        if let Some(kept) = &mut self.kept {
+            kept.look = look;
+        }
+        self.present(&bands, size);
+    }
+
+    /// The rows to repaint: the bands of the parts that changed since the
+    /// kept frame; all of a new size or scale, on a new kept frame (and all
+    /// of every frame when the bench asks for full repaints).
+    fn bands(&mut self, look: &Look, (w, h): (u32, u32)) -> Vec<(u32, u32)> {
+        if crate::bench::full_repaint() {
+            self.invalidate();
+        }
+        let s = self.scale.factor();
+        match &self.kept {
             Some(k) if (k.pixmap.width(), k.pixmap.height()) == (w, h) && k.scale == self.scale => {
                 let l = draw::Layout::of(s, (w as f32, h as f32));
                 let reach = draw::REACH * s;
@@ -292,9 +293,8 @@ impl App {
                 // edge comes out a shade off the one around it.
                 let radius = self.model.config.appearance.border_radius as f32 * s;
                 let corners = l.corner_rows(radius, s, h);
-                let parts = look.changed(&k.look);
                 merge(
-                    parts
+                    look.changed(&k.look)
                         .into_iter()
                         .map(|part| whole_corners(band(l.of_part(part), reach, h), corners, h))
                         .collect(),
@@ -302,44 +302,32 @@ impl App {
             }
             _ => {
                 let Some(pixmap) = Pixmap::new(w, h) else {
-                    return;
+                    return Vec::new();
                 };
                 self.kept = Some(Kept {
                     pixmap,
                     scale: self.scale,
-                    look: look.clone(),
+                    look: Look::default(),
                 });
                 vec![(0, h)]
             }
-        };
-        if bands.is_empty() {
-            return;
         }
-        let format = *self
-            .format
-            .get_or_insert_with(|| owlkit::frame::format(self.shm.formats()));
-        let Ok((buffer, data)) = self
-            .pool
-            .create_buffer(w as i32, h as i32, w as i32 * 4, format)
-        else {
-            log::warn!("no shm buffer for {w}x{h}");
-            // What changed never went out: the next frame starts over.
-            self.kept = None;
-            return;
-        };
+    }
+
+    /// Paints `bands` of the kept frame, each from the empty panel's rows
+    /// (or from nothing, with the panel painted, when the bench asks).
+    fn paint(&mut self, bands: &[(u32, u32)], (w, h): (u32, u32)) {
+        let with_panel = crate::bench::full_repaint();
+        if !with_panel && self.ground.as_ref().map(|g| g.key) != Some((w, h, self.scale)) {
+            self.ground = Some(ground_of(&self.model, self.scale, (w, h)));
+        }
+        let ground = self.ground.as_ref().filter(|_| !with_panel);
         let Some(kept) = self.kept.as_mut() else {
             return;
         };
+        let s = self.scale.factor();
         let stride = w as usize * 4;
-        let ground = if paint_panel_always() {
-            None
-        } else {
-            if self.ground.as_ref().map(|g| g.key) != Some((w, h, self.scale)) {
-                self.ground = ground_of(&self.model, self.scale, (w, h));
-            }
-            self.ground.as_ref()
-        };
-        for &(y0, y1) in &bands {
+        for &(y0, y1) in bands {
             let rows = &mut kept.pixmap.data_mut()[y0 as usize * stride..y1 as usize * stride];
             match ground {
                 Some(g) => g.fill(rows, y0, stride),
@@ -356,11 +344,30 @@ impl App {
                 );
             }
         }
-        kept.look = look;
+    }
+
+    /// Puts the kept frame in a buffer, damages `bands`, and commits. A
+    /// frame that does not go out invalidates the kept one: the next starts
+    /// over.
+    fn present(&mut self, bands: &[(u32, u32)], (w, h): (u32, u32)) {
+        let format = *self
+            .format
+            .get_or_insert_with(|| owlkit::frame::format(self.shm.formats()));
+        let Some(kept) = &self.kept else {
+            return;
+        };
+        let Ok((buffer, data)) = self
+            .pool
+            .create_buffer(w as i32, h as i32, w as i32 * 4, format)
+        else {
+            log::warn!("no shm buffer for {w}x{h}");
+            self.invalidate();
+            return;
+        };
         // A slot holds an older frame: the whole kept frame goes in.
         let frame = kept.pixmap.data();
         let Some(data) = data.get_mut(..frame.len()) else {
-            self.kept = None;
+            self.invalidate();
             return;
         };
         data.copy_from_slice(frame);
@@ -369,21 +376,25 @@ impl App {
         }
         let surface = self.layer.wl_surface();
         scale::apply(surface, self.scaler.as_ref(), self.scale, self.size);
-        for &(y0, y1) in &bands {
+        for &(y0, y1) in bands {
             surface.damage_buffer(0, y0 as i32, w as i32, (y1 - y0) as i32);
         }
-        if buffer.attach_to(surface).is_ok() {
-            surface.frame(&self.qh, FrameCallbackData(surface.clone()));
-            self.layer.commit();
-            self.frame_pending = true;
-            #[cfg(feature = "bench-exit")]
-            if crate::bench::should_exit_after_paint() {
-                let _ = self.conn.flush();
-                std::process::exit(0);
-            }
-        } else {
-            self.kept = None;
+        if buffer.attach_to(surface).is_err() {
+            self.invalidate();
+            return;
         }
+        surface.frame(&self.qh, FrameCallbackData(surface.clone()));
+        self.layer.commit();
+        self.frame_pending = true;
+        if crate::bench::should_exit_after_paint() {
+            let _ = self.conn.flush();
+            std::process::exit(0);
+        }
+    }
+
+    /// Forgets the kept frame: the next frame is painted whole.
+    fn invalidate(&mut self) {
+        self.kept = None;
     }
 
     fn after(&mut self, after: After) {
@@ -437,7 +448,6 @@ impl App {
             // The local backend (dmenu) answers in place.
             None => {
                 self.model.search_now();
-                #[cfg(feature = "bench-exit")]
                 crate::bench::results_shown(self.model.edit.text());
                 self.redraw();
             }
@@ -455,13 +465,13 @@ impl App {
 }
 
 /// The empty panel of a frame `(w, h)` at `scale`, painted once.
-fn ground_of(model: &Model, scale: Scale, (w, h): (u32, u32)) -> Option<Ground> {
+fn ground_of(model: &Model, scale: Scale, (w, h): (u32, u32)) -> Ground {
     let s = scale.factor();
     let radius = model.config.appearance.border_radius as f32 * s;
     let split = draw::Layout::of(s, (w as f32, h as f32)).corner_rows(radius, s, h);
-    Some(Ground::paint((w, h), split, (w, h, scale), |canvas| {
+    Ground::paint((w, h), scale, split, |canvas| {
         draw::panel(canvas, model, s, (w as f32, h as f32))
-    }))
+    })
 }
 
 /// The rows of a frame `h` pixels tall that `r` covers, with `reach` more
@@ -824,7 +834,7 @@ mod tests {
             draw::panel_shape(&mut canvas, l.panel, radius, fill, edge);
             let stride = w as usize * 4;
             let split = l.corner_rows(radius, s, h);
-            let ground = Ground::paint((w, h), split, (w, h, Scale::ONE), |c| {
+            let ground = Ground::paint((w, h), Scale::ONE, split, |c| {
                 draw::panel_shape(c, l.panel, radius, fill, edge)
             });
             let mut rows = vec![0u8; pixmap.data().len()];

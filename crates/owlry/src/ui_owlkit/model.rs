@@ -64,7 +64,7 @@ pub struct Submenu {
 
 /// What the frame shows, part by part: two are compared to repaint only the
 /// parts that differ.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Look {
     /// The mode's name and which tabs are on.
     header: (String, Vec<bool>),
