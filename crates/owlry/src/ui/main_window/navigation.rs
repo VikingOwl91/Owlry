@@ -73,9 +73,10 @@ impl MainWindow {
 
         // Update UI
         mode_label.set_label(&format!("← {}", display_name));
-        hints_label.set_label("Enter: execute  Esc/Backspace: back  ↑↓: navigate");
+        hints_label.set_label(crate::ui::labels::ACTIONS_HINTS);
         search_entry.set_text("");
-        search_entry.set_placeholder_text(Some(&format!("Filter {} actions...", display_name)));
+        search_entry
+            .set_placeholder_text(Some(&crate::ui::labels::actions_placeholder(&display_name)));
 
         // Display actions
         results_list.remove_all();

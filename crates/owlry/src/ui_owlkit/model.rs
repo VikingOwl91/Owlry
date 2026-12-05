@@ -326,13 +326,7 @@ impl Model {
             let items = sub
                 .items
                 .iter()
-                .filter(|i| {
-                    q.is_empty()
-                        || i.name.to_lowercase().contains(&q)
-                        || i.description
-                            .as_ref()
-                            .is_some_and(|d| d.to_lowercase().contains(&q))
-                })
+                .filter(|i| submenu::matches(i, &q))
                 .cloned()
                 .collect();
             self.show(items);
@@ -357,10 +351,11 @@ impl Model {
     /// labels it.
     fn enter_submenu(
         &mut self,
-        title: String,
+        title: &str,
         items: Vec<LaunchItem>,
         open_with: Option<OpenWithContext>,
-        (placeholder, hints): (String, &str),
+        placeholder: String,
+        hints: &str,
     ) {
         let saved_text = self.edit.text().to_owned();
         self.edit.set("");
@@ -377,31 +372,21 @@ impl Model {
 
     /// A result's actions, or a provider's submenu.
     fn enter_actions(&mut self, title: String, items: Vec<LaunchItem>) {
-        let placeholder = format!("Filter {title} actions...");
-        let hints = "Enter: execute  Esc/Backspace: back  ↑↓: navigate";
-        self.enter_submenu(title, items, None, (placeholder, hints));
+        let placeholder = labels::actions_placeholder(&title);
+        self.enter_submenu(&title, items, None, placeholder, labels::ACTIONS_HINTS);
     }
 
     /// The "Open with…" picker for `path`: every installed application.
     fn open_with(&mut self, path: &str) -> After {
-        let mime = launch::xdg_mime_query(&["query", "filetype", path]).unwrap_or_default();
-        let apps = launch::fetch_applications(&self.backend, &self.config);
-        if apps.is_empty() {
-            crate::notify::notify("Open with", "No applications available to open this file");
-            return After::Redraw;
+        if let Some((ctx, apps)) = launch::open_with_choices(path, &self.backend, &self.config) {
+            self.enter_submenu(
+                labels::OPEN_WITH_TITLE,
+                apps,
+                Some(ctx),
+                labels::OPEN_WITH_PLACEHOLDER.into(),
+                labels::OPEN_WITH_HINTS,
+            );
         }
-        self.enter_submenu(
-            "Open with…".into(),
-            apps,
-            Some(OpenWithContext {
-                path: path.to_owned(),
-                mime,
-            }),
-            (
-                "Filter applications...".into(),
-                "Enter: open once  Shift+Enter: set as default  Esc: back",
-            ),
-        );
         After::Redraw
     }
 

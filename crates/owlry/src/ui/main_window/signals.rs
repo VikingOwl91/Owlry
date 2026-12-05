@@ -33,15 +33,7 @@ impl MainWindow {
                 let filtered: Vec<LaunchItem> = state
                     .items
                     .iter()
-                    .filter(|item| {
-                        query.is_empty()
-                            || item.name.to_lowercase().contains(&query)
-                            || item
-                                .description
-                                .as_ref()
-                                .map(|d| d.to_lowercase().contains(&query))
-                                .unwrap_or(false)
-                    })
+                    .filter(|item| crate::ui::submenu::matches(item, &query))
                     .cloned()
                     .collect();
 

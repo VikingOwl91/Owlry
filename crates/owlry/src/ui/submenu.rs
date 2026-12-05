@@ -29,6 +29,18 @@ pub fn request_for_item(item: &LaunchItem) -> Option<SubmenuRequest> {
     }
 }
 
+/// Whether `item` shows under a submenu's filter `query`, lowercased by the
+/// caller: its name or description contains it; every item for an empty
+/// query.
+pub fn matches(item: &LaunchItem, query: &str) -> bool {
+    query.is_empty()
+        || item.name.to_lowercase().contains(query)
+        || item
+            .description
+            .as_deref()
+            .is_some_and(|d| d.to_lowercase().contains(query))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -47,6 +59,19 @@ mod tests {
             tags: Vec::new(),
             source: ItemSource::Core,
         }
+    }
+
+    #[test]
+    fn matches_name_or_description_case_insensitively() {
+        let mut it = item("x", ItemActivation::Launch);
+        it.name = "Firefox".into();
+        it.description = Some("Web Browser".into());
+        assert!(matches(&it, ""));
+        assert!(matches(&it, "fox"));
+        assert!(matches(&it, "browser"));
+        assert!(!matches(&it, "chrome"));
+        it.description = None;
+        assert!(!matches(&it, "browser"));
     }
 
     #[test]
