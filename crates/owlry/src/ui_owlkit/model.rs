@@ -41,15 +41,6 @@ pub enum Cmd {
     Escape,
 }
 
-/// What the field's last key asked of the clipboard, for the window.
-#[derive(Debug, PartialEq)]
-pub enum Clip {
-    /// Copy or Cut: this text onto the clipboard.
-    Copy(String),
-    /// Paste: read the clipboard into [`Model::paste`].
-    Paste,
-}
-
 /// What the window does after a key or a result.
 #[derive(Debug, PartialEq)]
 pub enum After {
@@ -122,7 +113,7 @@ pub struct Model {
     pub palette: Palette,
     pub edit: TextField,
     /// Set by a key that asks the clipboard; the window takes it.
-    pub clip: Option<Clip>,
+    pub clip: owlkit::clipboard::Request,
     /// What the list shows: the last search's results, or the submenu's
     /// rows that match the field.
     pub results: Vec<LaunchItem>,
@@ -159,7 +150,7 @@ impl Model {
             descs,
             palette,
             edit: TextField::new(""),
-            clip: None,
+            clip: owlkit::clipboard::Request::default(),
             results: Vec::new(),
             generation: 0,
             selected: 0,
@@ -259,11 +250,9 @@ impl Model {
             }) if self.edit.text().is_empty() => self.back(),
             Cmd::Edit(press) => {
                 let edited = self.edit.key(&press);
-                self.clip = match edited.copy {
-                    Some(text) => Some(Clip::Copy(text)),
-                    None => edited.paste.then_some(Clip::Paste),
-                };
-                if edited.changed {
+                let changed = edited.changed;
+                self.clip = edited.into();
+                if changed {
                     self.changed()
                 } else {
                     After::Redraw

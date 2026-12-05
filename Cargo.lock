@@ -2074,6 +2074,7 @@ dependencies = [
  "libc",
  "resvg",
  "serde",
+ "smithay-client-toolkit",
  "tiny-skia",
  "toml 1.1.4+spec-1.1.0",
  "unicode-segmentation",
