@@ -1,12 +1,12 @@
 [package]
 name = "owlry"
 version = "2.8.2"
-edition = "2024"
-rust-version = "1.90"
+edition.workspace = true
+rust-version.workspace = true
 description = "A lightweight, owl-themed application launcher for Wayland"
 authors = ["Owlibou"]
-license = "GPL-3.0-or-later"
-repository = "https://somegit.dev/Owlibou/owlry"
+license.workspace = true
+repository.workspace = true
 keywords = ["launcher", "wayland", "gtk4", "linux"]
 categories = ["gui"]
 
@@ -19,11 +19,11 @@ name = "owlry"
 path = "src/main.rs"
 
 [dependencies]
-# GTK4 for the UI
-gtk4 = { version = "0.10", features = ["v4_12"] }
+# GTK4 for the UI (feature `gtk-ui`, on by default and in `full`)
+gtk4 = { version = "0.10", features = ["v4_12"], optional = true }
 
 # Layer shell support for Wayland overlay behavior
-gtk4-layer-shell = "0.7"
+gtk4-layer-shell = { version = "0.7", optional = true }
 
 # Low-level syscalls for stdin detection (dmenu mode)
 libc = "0.2"
@@ -89,16 +89,24 @@ notify = "6"
 
 [build-dependencies]
 # GResource compilation for bundled icons
-glib-build-tools = "0.20"
+glib-build-tools = { version = "0.20", optional = true }
 
 [dev-dependencies]
 tempfile = "3"
 
 [features]
-default = ["systemd"]
+default = ["systemd", "gtk-ui"]
+
+# The GTK4 client: the window `owlry` opens. Without it the binary is the
+# daemon and the CLI only.
+gtk-ui = ["dep:gtk4", "dep:gtk4-layer-shell", "dep:glib-build-tools"]
 
 # Enable verbose debug logging (for development/testing builds)
 dev-logging = []
+
+# Dev-only: exit the UI after a chosen painted frame ($OWLRY_BENCH_EXIT), so
+# `perf stat` can count a client run end to end. Never part of `full`.
+bench-exit = []
 
 # Optional providers (compiled in when enabled).
 # The AUR PKGBUILD builds with --features "full" to ship everything.
@@ -121,6 +129,7 @@ lua = []
 # in libsqlite3-sys for Firefox's places.sqlite.
 
 full = [
+    "gtk-ui",
     "clipboard",
     "emoji",
     "rofimoji",

@@ -869,8 +869,7 @@ pub fn run_dmenu(prompt: Option<String>) -> ! {
         prompt,
         command: None,
     };
-    let app = crate::app::OwlryApp::new(args);
-    std::process::exit(app.run());
+    std::process::exit(crate::ui::run(args));
 }
 
 /// `owlry selector`: named alias for the line-oriented dmenu protocol.

@@ -41,11 +41,14 @@ test:
     cargo test --locked --workspace --no-default-features
     cargo test --locked --workspace --all-features
 
-# cargo check + strict clippy across both feature axes.
+# cargo check + strict clippy across the feature axes: nothing, the GTK
+# client alone, everything.
 check:
     cargo check --locked --workspace --no-default-features
+    cargo check --locked --workspace --no-default-features --features gtk-ui
     cargo check --locked --workspace --all-features
     cargo clippy --locked --workspace --all-targets --no-default-features -- -D warnings
+    cargo clippy --locked --workspace --all-targets --no-default-features --features gtk-ui -- -D warnings
     cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
 fmt:

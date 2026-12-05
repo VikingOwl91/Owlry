@@ -1,7 +1,6 @@
 use log::{info, warn};
 use std::os::unix::io::AsRawFd;
 
-use owlry::app::OwlryApp;
 use owlry::cli::{CliArgs, Command};
 use owlry::{client, commands, paths};
 
@@ -54,7 +53,7 @@ fn try_acquire_lock() -> std::io::Result<Option<std::fs::File>> {
 fn main() {
     // Capture process-start as early as possible so the UI can measure the
     // pre-activate GTK/display/D-Bus init cost (see app::on_activate timing).
-    let _ = owlry::app::BOOT.set(std::time::Instant::now());
+    let _ = owlry::ui::BOOT.set(std::time::Instant::now());
 
     let args = CliArgs::parse_args();
 
@@ -144,8 +143,7 @@ fn main() {
         warn!("Critical environment variables missing! Items may not load correctly.");
     }
 
-    let app = OwlryApp::new(args);
-    std::process::exit(app.run());
+    std::process::exit(owlry::ui::run(args));
 }
 
 fn init_logger() {

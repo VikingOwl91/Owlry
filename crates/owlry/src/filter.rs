@@ -3,7 +3,8 @@ use std::collections::HashSet;
 #[cfg(feature = "dev-logging")]
 use log::debug;
 
-use crate::config::ProvidersConfig;
+use crate::cli::CliArgs;
+use crate::config::{Config, ProvidersConfig};
 use crate::providers::ProviderType;
 
 /// Tracks which providers are enabled and handles prefix-based filtering
@@ -466,6 +467,110 @@ impl ProviderFilter {
         }
     }
 
+    /// The filter a UI launch starts with, from `--mode`, `--profile` and the
+    /// config's tabs. Shared by every frontend.
+    pub fn for_launch(args: &CliArgs, config: &Config) -> ProviderFilter {
+        // Create filter from CLI args, profile, and config
+        let resolved_modes = resolve_modes(args, config);
+        let show_all_tab = resolved_modes.as_ref().map(|(_, s)| *s).unwrap_or(true);
+        let filter = if let Some((modes, _)) = resolved_modes {
+            // CLI --mode or --profile specified explicit modes
+            let provider_types: Vec<ProviderType> = modes
+                .iter()
+                .map(|s| ProviderFilter::mode_string_to_provider_type(s))
+                .collect();
+            let tabs = &config.general.tabs.clone();
+            if provider_types.len() == 1 {
+                ProviderFilter::new(
+                    Some(provider_types[0].clone()),
+                    None,
+                    &config.providers,
+                    tabs,
+                )
+            } else {
+                ProviderFilter::new(None, Some(provider_types), &config.providers, tabs)
+            }
+        } else {
+            let tabs = config.general.tabs.clone();
+            ProviderFilter::new(None, None, &config.providers, &tabs)
+        };
+
+        // A picker profile opens on its first tab rather than the mixed view
+        // it was configured to drop.
+        let mut filter = filter;
+        if !show_all_tab {
+            filter.hide_all_tab();
+            if let Some(first) = filter.enabled_providers().first().cloned() {
+                filter.set_single_mode(first);
+            }
+        }
+        filter
+    }
+
+    /// Moves the view one tab along `tab_order`, forward or back: All, then
+    /// each tab, then All again (straight around when the All view is
+    /// hidden). Shared by every frontend's Tab key.
+    pub fn cycle(&mut self, tab_order: &[ProviderType], forward: bool) {
+        if tab_order.is_empty() {
+            return;
+        }
+
+        let current = self.enabled_providers();
+        let show_all = self.show_all_tab();
+        // With the All view hidden the cycle is the tabs alone, so a launch
+        // that is somehow showing several at once still has to collapse to a
+        // single tab rather than being read as "currently All".
+        let all_enabled = show_all && current.len() == tab_order.len();
+
+        // Cycle: All -> Provider1 -> Provider2 -> ... -> ProviderN -> All
+        // In "All" mode (all providers enabled), we go to first provider (forward) or last (backward)
+        // In single-provider mode, we go to next provider or back to All at the boundary
+        if all_enabled {
+            // Currently showing all, go to first (forward) or last (backward) single provider
+            let next = if forward {
+                tab_order[0].clone()
+            } else {
+                tab_order[tab_order.len() - 1].clone()
+            };
+            self.set_single_mode(next);
+        } else if current.len() == 1 {
+            let idx = tab_order.iter().position(|p| p == &current[0]).unwrap_or(0);
+            let at_boundary = if forward {
+                idx == tab_order.len() - 1
+            } else {
+                idx == 0
+            };
+
+            if at_boundary && !show_all {
+                // No All view to fall back to: wrap straight around.
+                let next = if forward {
+                    tab_order[0].clone()
+                } else {
+                    tab_order[tab_order.len() - 1].clone()
+                };
+                self.set_single_mode(next);
+            } else if at_boundary {
+                // At boundary, go back to "All" mode
+                for provider in tab_order {
+                    self.enable(provider.clone());
+                }
+                self.restore_all_mode();
+            } else {
+                // Move to next/previous provider
+                let next = if forward {
+                    tab_order[idx + 1].clone()
+                } else {
+                    tab_order[idx - 1].clone()
+                };
+                self.set_single_mode(next);
+            }
+        } else {
+            // Some but not all providers enabled - go to first provider
+            let next = tab_order[0].clone();
+            self.set_single_mode(next);
+        }
+    }
+
     /// Create a filter that accepts all providers, including any
     /// dynamically loaded plugin.
     ///
@@ -524,9 +629,58 @@ impl ProviderFilter {
     }
 }
 
+/// Resolve which modes to enable based on CLI args and config profiles,
+/// along with whether the launch keeps the mixed "All" view in its tab cycle.
+///
+/// Priority: `--mode` > `--profile` > default (all providers from config).
+/// Returns `None` when no explicit mode selection was made. Only a profile can
+/// drop the All view; `--mode` is single-provider anyway and a bare
+/// `--providers` keeps the default behaviour.
+fn resolve_modes(args: &CliArgs, config: &Config) -> Option<(Vec<String>, bool)> {
+    if let Some(ref mode) = args.mode {
+        return Some((vec![mode.to_string()], true));
+    }
+    if let Some(ref profile_name) = args.profile {
+        if let Some(profile) = config.profiles.get(profile_name) {
+            return Some((profile.modes.clone(), profile.show_all_tab));
+        }
+        eprintln!("Unknown profile: {}", profile_name);
+        std::process::exit(1);
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cycle_walks_all_then_each_tab_then_all() {
+        let tabs = vec![ProviderType::Application, ProviderType::Command];
+        let mut f = ProviderFilter::from_mode_strings(&["app".into(), "cmd".into()]);
+        let on = |f: &ProviderFilter| tabs.iter().filter(|p| f.is_enabled((*p).clone())).count();
+        assert_eq!(on(&f), 2, "starts on All");
+        f.cycle(&tabs, true);
+        assert_eq!(f.enabled_providers(), vec![ProviderType::Application]);
+        f.cycle(&tabs, true);
+        assert_eq!(f.enabled_providers(), vec![ProviderType::Command]);
+        f.cycle(&tabs, true);
+        assert!(f.is_accept_all() && on(&f) == 2, "back to All");
+        f.cycle(&tabs, false);
+        assert_eq!(
+            f.enabled_providers(),
+            vec![ProviderType::Command],
+            "backwards from All"
+        );
+
+        f.hide_all_tab();
+        f.cycle(&tabs, true);
+        assert_eq!(
+            f.enabled_providers(),
+            vec![ProviderType::Application],
+            "without All, straight around"
+        );
+    }
 
     #[test]
     fn test_parse_query_with_prefix() {
