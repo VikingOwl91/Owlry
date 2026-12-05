@@ -70,6 +70,18 @@ impl FrecencyStore {
         Self::with_config(FrecencyPruneConfig::default())
     }
 
+    /// An empty store that would save to `path`, for tests: nothing loaded,
+    /// nothing pruned, and nothing written until a launch is recorded.
+    #[cfg(test)]
+    pub(crate) fn at(path: PathBuf) -> Self {
+        Self {
+            data: FrecencyData::default(),
+            path,
+            dirty: false,
+            prune_config: FrecencyPruneConfig::default(),
+        }
+    }
+
     /// Create a new frecency store, loading existing data and pruning with the
     /// given thresholds.
     pub fn with_config(prune_config: FrecencyPruneConfig) -> Self {
@@ -409,15 +421,6 @@ mod tests {
         assert!((score_many / score_few - 10.0).abs() < 0.1); // Should be ~10x
     }
 
-    fn store_at(path: PathBuf) -> FrecencyStore {
-        FrecencyStore {
-            data: FrecencyData::default(),
-            path,
-            dirty: false,
-            prune_config: FrecencyPruneConfig::default(),
-        }
-    }
-
     #[test]
     fn save_creates_a_0600_file_under_a_permissive_umask() {
         let dir = std::env::temp_dir().join(format!(
@@ -429,7 +432,7 @@ mod tests {
         let path = dir.join("frecency.json");
 
         let previous = unsafe { libc::umask(0o022) };
-        let mut store = store_at(path.clone());
+        let mut store = FrecencyStore::at(path.clone());
         store.record_launch("firefox");
         store.save().unwrap();
         unsafe { libc::umask(previous) };
@@ -453,7 +456,7 @@ mod tests {
         std::fs::write(&path, "{}").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
 
-        let mut store = store_at(path.clone());
+        let mut store = FrecencyStore::at(path.clone());
         store.record_launch("firefox");
         store.save().unwrap();
 
@@ -536,7 +539,7 @@ mod tests {
             Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut store = store_at(dir.join("frecency.json"));
+        let mut store = FrecencyStore::at(dir.join("frecency.json"));
 
         store.record_launch("test-item");
 
