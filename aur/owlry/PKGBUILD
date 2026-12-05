@@ -26,6 +26,9 @@ optdepends=(
     'openssh: SSH provider'
     'uwsm: launch applications through Universal Wayland Session Manager'
 )
+# No owlry-debug split package: it ships no Rust sources (usr/src/debug is
+# empty) and namcap flags its build-id symlink.
+options=('!debug')
 install=owlry.install
 source=(
     "$pkgname-$pkgver.tar.gz::$url/releases/download/v$pkgver/$pkgname-$pkgver.tar.gz"
