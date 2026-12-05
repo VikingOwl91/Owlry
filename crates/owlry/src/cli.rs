@@ -126,7 +126,7 @@ pub enum ConfigAction {
 }
 
 fn parse_provider(s: &str) -> Result<ProviderType, String> {
-    s.parse()
+    Ok(ProviderType::from_mode_name(s))
 }
 
 impl CliArgs {
@@ -156,6 +156,24 @@ mod tests {
         assert!(args.print);
         assert!(!CliArgs::try_parse_from(["owlry"]).unwrap().print);
         assert!(CliArgs::try_parse_from(["owlry", "-d", "--print"]).is_err());
+    }
+
+    #[test]
+    fn mode_accepts_the_short_names_the_help_lists() {
+        let mode = |name: &str| {
+            CliArgs::try_parse_from(["owlry", "-m", name])
+                .unwrap()
+                .mode
+                .unwrap()
+        };
+        let plugin = |id: &str| ProviderType::Plugin(id.to_string());
+        assert_eq!(mode("clip"), plugin("clipboard"));
+        assert_eq!(mode("web"), plugin("websearch"));
+        assert_eq!(mode("file"), plugin("filesearch"));
+        assert_eq!(mode("systemd"), plugin("uuctl"));
+        assert_eq!(mode("sys"), plugin("power"));
+        assert_eq!(mode("app"), ProviderType::Application);
+        assert_eq!(mode("my-lua-provider"), plugin("my-lua-provider"));
     }
 
     #[test]
