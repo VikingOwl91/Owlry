@@ -25,7 +25,7 @@
 # RUSTSEC-2026-0192 (ttf-parser, unmaintained) comes in with the owlkit
 # client (feature owlkit-ui): owlkit -> cosmic-text 0.19 -> fontdb 0.23 ->
 # ttf-parser 0.25. Not a vulnerability; no patched release. It is an entry of
-# the owl repos' shared list (owlkit's .cargo/audit.toml). Remove it when
+# the owl repos' shared list (owlkit's deny.toml). Remove it when
 # owlry takes an owlkit on cosmic-text's next release, whose fontdb 0.24 has
 # no ttf-parser.
 #

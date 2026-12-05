@@ -575,7 +575,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -985,7 +985,7 @@ dependencies = [
  "gobject-sys 0.21.5",
  "libc",
  "system-deps",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2065,12 +2065,13 @@ dependencies = [
 
 [[package]]
 name = "owlkit"
-version = "0.9.0"
-source = "git+https://somegit.dev/Owlibou/owlkit?tag=v0.9.0#1a21da9ba2a8509fca1e93927e0770a08ae75b1f"
+version = "0.10.0"
+source = "git+https://somegit.dev/Owlibou/owlkit?tag=v0.10.0#6ca7df2f74e51189c1c361cdda42023f21afc894"
 dependencies = [
  "chrono",
  "cosmic-text",
  "image",
+ "libc",
  "resvg",
  "serde",
  "tiny-skia",
@@ -2485,7 +2486,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2909,7 +2910,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
