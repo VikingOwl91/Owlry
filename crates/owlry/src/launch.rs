@@ -588,7 +588,6 @@ fn launch_file_open(path: &str, config: &Config) -> std::io::Result<std::process
     }
 }
 
-/// Fetch the full installed-application list (Application provider only).
 /// What the "Open with…" picker for `path` offers: the file and its MIME
 /// type, and every installed application. None, after telling the user,
 /// when there is no application to offer.
@@ -610,6 +609,7 @@ pub fn open_with_choices(
     Some((ctx, apps))
 }
 
+/// Fetch the full installed-application list (Application provider only).
 pub fn fetch_applications(backend: &RefCell<SearchBackend>, config: &Config) -> Vec<LaunchItem> {
     let mut filter = ProviderFilter::all();
     filter.set_prefix(Some(ProviderType::Application));
