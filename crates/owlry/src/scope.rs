@@ -273,7 +273,24 @@ mod tests {
             "scope_child blocked for {:?}",
             started.elapsed()
         );
+        // With a user manager (a developer's machine) the move is a queued
+        // job. Killed before it has landed, the child can leave its scope
+        // empty but never stopped, one per test run on a busy machine.
+        wait_for_own_scope(child.id(), std::time::Duration::from_millis(500));
         let _ = child.kill();
         let _ = child.wait();
+    }
+
+    /// Wait up to `limit` for `pid` to be in an `app-owlry-*` scope; without a
+    /// user manager that is the whole `limit`.
+    fn wait_for_own_scope(pid: u32, limit: std::time::Duration) {
+        let cgroup = format!("/proc/{pid}/cgroup");
+        let deadline = std::time::Instant::now() + limit;
+        while std::time::Instant::now() < deadline {
+            if std::fs::read_to_string(&cgroup).is_ok_and(|cg| cg.contains("/app-owlry-")) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 }
