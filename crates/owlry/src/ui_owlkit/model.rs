@@ -625,9 +625,27 @@ mod tests {
 
     #[test]
     fn shift_enter_keeps_the_typed_command() {
-        let palette = Palette::of(&owlkit::Variant::apex(owlkit::Flavor::Neon));
-        let m = Model::sample(palette, "printf hello", Vec::new());
+        use crate::providers::{ItemActivation, ItemSource, ProviderType};
+        let palette = || Palette::of(&owlkit::Variant::apex(owlkit::Flavor::Neon));
+        let m = Model::sample(palette(), "printf hello", Vec::new());
         assert!(m.typed_command(false).is_some());
         assert!(m.typed_command(true).is_some());
+
+        // Over a file row, Shift+Enter opens "Open with…" instead.
+        let file = LaunchItem {
+            id: "file:/tmp/notes.txt".into(),
+            name: "notes.txt".into(),
+            description: None,
+            icon: None,
+            provider: ProviderType::Plugin("filesearch".into()),
+            command: String::new(),
+            terminal: false,
+            activation: ItemActivation::Launch,
+            tags: Vec::new(),
+            source: ItemSource::Core,
+        };
+        let m = Model::sample(palette(), "printf hello", vec![file]);
+        assert!(m.typed_command(false).is_some());
+        assert!(m.typed_command(true).is_none());
     }
 }
