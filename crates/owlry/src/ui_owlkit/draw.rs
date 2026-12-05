@@ -483,8 +483,10 @@ fn row(
 
     let tx = ix + icon + pad;
     let tw = (badge_r.x - pad - tx).max(1.0);
+    // On the selected row's faint accent fill, the theme's text: the
+    // colour owlkit holds to contrast on every ground.
     let (name_c, desc_c) = if selected {
-        (pen.pal.accent_bright, pen.pal.accent_bright)
+        (pen.pal.text, pen.pal.text)
     } else {
         (pen.pal.text, pen.pal.text_secondary)
     };

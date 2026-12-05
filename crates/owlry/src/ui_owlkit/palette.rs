@@ -6,6 +6,10 @@
 //! `theme = "owl"`, the desktop's owlkit theme (Apex unless the user chose
 //! another) for anything else. A custom GTK CSS theme file cannot be read
 //! here; its colour tokens can.
+//!
+//! One token does not apply: `accent_bright`, the GTK client's text on its
+//! opaque accent fill. The selected row here is a faint accent tint, and
+//! its text is the theme's `text`.
 
 use crate::config::{AppearanceConfig, ThemeColors};
 use owlkit::theme::{Choice, Themes};
@@ -20,7 +24,6 @@ pub struct Palette {
     pub text: Color,
     pub text_secondary: Color,
     pub accent: Color,
-    pub accent_bright: Color,
     /// The search field's colours, for owlkit's text field, which paints
     /// from theme roles only.
     pub field: Variant,
@@ -44,8 +47,8 @@ impl Palette {
     }
 
     /// `base`'s colours (bg, bg_secondary, border, text, text_secondary,
-    /// accent, accent_bright) under the user's colour tokens `c`.
-    fn over(base: [u32; 7], c: &ThemeColors) -> Palette {
+    /// accent) under the user's colour tokens `c`.
+    fn over(base: [u32; 6], c: &ThemeColors) -> Palette {
         let pick = |token: &Option<String>, base: u32| {
             token.as_deref().and_then(parse_color).unwrap_or(rgb(base))
         };
@@ -56,7 +59,6 @@ impl Palette {
             text: pick(&c.text, base[3]),
             text_secondary: pick(&c.text_secondary, base[4]),
             accent: pick(&c.accent, base[5]),
-            accent_bright: pick(&c.accent_bright, base[6]),
             field: Variant::apex(Flavor::Neon),
             colors: c.clone(),
         };
@@ -92,10 +94,8 @@ impl Palette {
 }
 
 /// The owl theme's colours (`resources/owl-theme.css`), in token order.
-fn owl() -> [u32; 7] {
-    [
-        0x1a1b26, 0x24283b, 0x414868, 0xc0caf5, 0x565f89, 0xe0af68, 0xf5e0dc,
-    ]
+fn owl() -> [u32; 6] {
+    [0x1a1b26, 0x24283b, 0x414868, 0xc0caf5, 0x565f89, 0xe0af68]
 }
 
 /// The desktop's owlkit theme as the same tokens.
@@ -113,7 +113,7 @@ fn desktop() -> Variant {
 }
 
 /// The base colours a variant gives the palette, in [`Palette::over`]'s order.
-fn roles(v: &Variant) -> [u32; 7] {
+fn roles(v: &Variant) -> [u32; 6] {
     [
         v.rgb(Role::Bg),
         v.rgb(Role::Surface),
@@ -121,7 +121,6 @@ fn roles(v: &Variant) -> [u32; 7] {
         v.rgb(Role::Text),
         v.rgb(Role::Muted),
         v.rgb(Role::FocusMax),
-        v.rgb(Role::Bright),
     ]
 }
 
