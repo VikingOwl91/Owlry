@@ -1,6 +1,6 @@
 # Maintainer: vikingowl <christian@nachtigall.dev>
 pkgname=owlry
-pkgver=2.8.2
+pkgver=2.9.0
 pkgrel=1
 pkgdesc='Wayland application launcher with a daemon and built-in providers'
 arch=('x86_64')
