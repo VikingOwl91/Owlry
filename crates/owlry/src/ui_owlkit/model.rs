@@ -454,7 +454,7 @@ impl Model {
             return close;
         }
         let Some(item) = self.selected_item().cloned() else {
-            return After::Same;
+            return self.enter_on_nothing();
         };
         if self.print {
             return self.print_item(&item);
@@ -506,6 +506,17 @@ impl Model {
             return None;
         }
         launch::direct_command(self.edit.text())
+    }
+
+    /// Enter with no result: dmenu prints the typed text and closes, as
+    /// dmenu does; otherwise nothing happens.
+    fn enter_on_nothing(&self) -> After {
+        let text = self.edit.text();
+        if self.dmenu && !text.is_empty() {
+            println!("{text}");
+            return After::Close(0);
+        }
+        After::Same
     }
 
     /// `--print`: writes `item`'s text and closes, or says why it has none
@@ -592,6 +603,18 @@ mod tests {
         m.key(Cmd::Right);
         assert!(m.submenu.is_none());
         assert_eq!(m.key(Cmd::Escape).0, After::Close(1));
+    }
+
+    #[test]
+    fn dmenu_enter_with_no_match_closes_with_the_typed_text() {
+        let palette = || Palette::of(&owlkit::Variant::apex(owlkit::Flavor::Neon));
+        let mut m = Model::sample(palette(), "zzz", Vec::new());
+        m.dmenu = true;
+        assert_eq!(m.key(Cmd::Enter { shift: false }).0, After::Close(0));
+
+        let mut m = Model::sample(palette(), "", Vec::new());
+        m.dmenu = true;
+        assert_eq!(m.key(Cmd::Enter { shift: false }).0, After::Same);
     }
 
     #[test]
