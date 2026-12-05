@@ -94,6 +94,21 @@ git tag -a v<version> origin/main -m "owlry <version>"
 git push origin v<version>      # starts release.yml; only the Owners team may push v* tags
 ```
 
+Write the release notes for the people who run the package, not for the
+commit log:
+
+- `CHANGELOG.md` entry: `### Added`, `### Changed` and `### Fixed` hold what a
+  user sees or has to know, one bullet each, with the flag or option in code
+  and a pointer to the docs when there is one. Anything a user cannot see
+  (dependency bumps, toolchain, CI, tests, developer tooling) goes under
+  `### Also in this release`, as short plain statements of what was done, not
+  as features. Leave out what is not worth a line.
+- `docs/releases/<version>.md` (the release page and the installed notes): a
+  short intro, `## What changed` for the visible changes, a short
+  `## Also in this release` paragraph for the rest, and `## Upgrading`. It
+  points to `CHANGELOG.md` for the full list.
+- The title is `owlry <version>`, which the workflow sets.
+
 The workflow refuses a tag that is not on `main`, does not match the crate
 version or `pkgver` in `aur/owlry/PKGBUILD`, or lacks the release notes or
 changelog entry. To try a change to the workflow before tagging, run it by
