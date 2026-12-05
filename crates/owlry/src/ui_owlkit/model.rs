@@ -148,7 +148,13 @@ pub struct Model {
 
 impl Model {
     pub fn new(args: &CliArgs, config: Config) -> Model {
-        let mut backend = SearchBackend::for_launch(&config);
+        let backend = SearchBackend::for_launch(&config);
+        let palette = Palette::from_config(&config.appearance);
+        Model::with(args, config, backend, palette)
+    }
+
+    /// A model that searches through `backend` and draws in `palette`.
+    fn with(args: &CliArgs, config: Config, mut backend: SearchBackend, palette: Palette) -> Model {
         let filter = ProviderFilter::for_launch(args, &config);
         let descs = backend
             .available_providers()
@@ -156,7 +162,6 @@ impl Model {
             .map(|d| (d.id.clone(), d))
             .collect();
         let dmenu = backend.is_dmenu_mode();
-        let palette = Palette::from_config(&config.appearance);
         let mut m = Model {
             tab_order: filter.tab_order(),
             hints: labels::hints(&config.providers),
