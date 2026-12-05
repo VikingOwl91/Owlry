@@ -33,6 +33,21 @@ User-facing changes for Owlry. Older releases are documented at
 - `-m auto` opens the default mixed view instead of a provider that does not
   exist.
 
+### Also in this release
+
+- The release is now built and tested by CI before anything is published, and
+  `owlry-git` shows the release's version on the AUR.
+- Dependencies are up to date: zbus 6, notify-rust 4.19, and fixes for the
+  `url`, `rustix` and yanked-crate advisories. The `chrono` advisory stays
+  accepted, as before (see `docs/dependency-audit.md`).
+- The build uses Rust 1.100.1 and no longer raises cargo 1.100's manifest
+  warnings.
+- Two flaky tests are fixed: the launch scope test and the socket directory
+  mode test.
+- For developers: the `bench-exit` feature and `scripts/bench-client` count a
+  UI client's instructions from exec to the first frame, to results, or per
+  keystroke.
+
 ## 2.8.2 - 2026-11-20
 
 ### Fixed
