@@ -31,20 +31,25 @@ impl Palette {
     pub fn from_config(appearance: &AppearanceConfig) -> Palette {
         let base = match appearance.theme.as_deref() {
             Some("owl") => owl(),
-            _ => desktop(),
+            _ => roles(&desktop()),
         };
-        let c = &appearance.colors;
-        let over = |token: &Option<String>, base: u32| {
+        Palette::over(base, &appearance.colors)
+    }
+
+    /// `base`'s colours (bg, bg_secondary, border, text, text_secondary,
+    /// accent, accent_bright) under the user's colour tokens `c`.
+    fn over(base: [u32; 7], c: &ThemeColors) -> Palette {
+        let pick = |token: &Option<String>, base: u32| {
             token.as_deref().and_then(parse_color).unwrap_or(rgb(base))
         };
         let mut p = Palette {
-            bg: over(&c.background, base[0]),
-            bg_secondary: over(&c.background_secondary, base[1]),
-            border: over(&c.border, base[2]),
-            text: over(&c.text, base[3]),
-            text_secondary: over(&c.text_secondary, base[4]),
-            accent: over(&c.accent, base[5]),
-            accent_bright: over(&c.accent_bright, base[6]),
+            bg: pick(&c.background, base[0]),
+            bg_secondary: pick(&c.background_secondary, base[1]),
+            border: pick(&c.border, base[2]),
+            text: pick(&c.text, base[3]),
+            text_secondary: pick(&c.text_secondary, base[4]),
+            accent: pick(&c.accent, base[5]),
+            accent_bright: pick(&c.accent_bright, base[6]),
             field: Variant::apex(Flavor::Neon),
             colors: c.clone(),
         };
@@ -90,12 +95,18 @@ fn owl() -> [u32; 7] {
 ///
 /// ponytail: read once per open, no portal accent or high-contrast and no
 /// reload; owlbar's `theme.rs` has the full resolve when it matters.
-fn desktop() -> [u32; 7] {
+/// The desktop's owlkit theme, Apex unless the user chose another.
+fn desktop() -> Variant {
     let choice = Choice::desktop().unwrap_or_default();
     let (v, error) = Themes::user().resolve_or_apex(&choice, true);
     if let Some(error) = error {
         log::warn!("owlkit theme: {error}");
     }
+    v
+}
+
+/// The base colours a variant gives the palette, in [`Palette::over`]'s order.
+fn roles(v: &Variant) -> [u32; 7] {
     [
         v.rgb(Role::Bg),
         v.rgb(Role::Surface),
