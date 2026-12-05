@@ -603,7 +603,10 @@ impl ProviderFilter {
 /// drop the All view; `--mode` is single-provider anyway and a bare
 /// `--providers` keeps the default behaviour.
 fn resolve_modes(args: &CliArgs, config: &Config) -> Option<(Vec<String>, bool)> {
-    if let Some(ref mode) = args.mode {
+    // `-m auto` is the default mixed view spelled out, not a provider.
+    if let Some(ref mode) = args.mode
+        && *mode != ProviderType::Plugin("auto".to_string())
+    {
         return Some((vec![mode.to_string()], true));
     }
     if let Some(ref profile_name) = args.profile {
@@ -903,6 +906,20 @@ mod tests {
         // Plugins not in the explicit list must be rejected
         assert!(!filter.is_active(ProviderType::Plugin("calc".to_string())));
         assert!(!filter.is_active(ProviderType::Plugin("unknown".to_string())));
+    }
+
+    #[test]
+    fn mode_auto_launches_the_default_mixed_view() {
+        use clap::Parser;
+        let config = Config::default();
+        let auto = CliArgs::try_parse_from(["owlry", "-m", "auto"]).unwrap();
+        let plain = CliArgs::try_parse_from(["owlry"]).unwrap();
+        let filter = ProviderFilter::for_launch(&auto, &config);
+        assert!(filter.is_accept_all());
+        assert_eq!(
+            filter.enabled_providers(),
+            ProviderFilter::for_launch(&plain, &config).enabled_providers()
+        );
     }
 
     #[test]
