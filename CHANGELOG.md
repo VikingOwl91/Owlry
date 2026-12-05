@@ -3,6 +3,36 @@
 User-facing changes for Owlry. Older releases are documented at
 <https://somegit.dev/Owlibou/owlry/releases>.
 
+## 2.9.0 - 2026-12-05
+
+### Added
+
+- `owlry --print` (with `-m <mode>` or a profile): picking a result writes its
+  text to stdout instead of running it, unchanged and without a trailing
+  newline, and Esc exits 1. Covers emoji, clipboard history, rofimoji and
+  dmenu entries, so a wrapper can hand the pick to a typer:
+  `text=$(owlry -m emoji --print) && wtype -- "$text"`. Results that only run
+  something are refused with a notification. See "Print mode" in
+  `docs/usage.md`.
+
+### Changed
+
+- The GTK window is the new `gtk-ui` cargo feature, on by default and in
+  `full`. Packaged builds are unchanged. A build with `--no-default-features`
+  is the daemon and the CLI only and says so when asked for a window.
+- The AUR build no longer ships an empty `owlry-debug` package.
+- `owlry-git`, a package that builds `main`, is published to the AUR next to
+  `owlry`.
+
+### Fixed
+
+- `-m clip`, `web`, `file` and `bm` (and the same names in a profile's `modes`
+  or the tab list) opened an empty list: the short names from `--help` were
+  only understood by the `:name` search prefixes. They now resolve to their
+  providers.
+- `-m auto` opens the default mixed view instead of a provider that does not
+  exist.
+
 ## 2.8.2 - 2026-11-20
 
 ### Fixed
