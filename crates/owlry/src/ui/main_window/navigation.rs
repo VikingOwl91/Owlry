@@ -144,6 +144,7 @@ impl MainWindow {
         let submenu_state = self.submenu_state.clone();
         let tab_order = self.tab_order.clone();
         let is_dmenu_mode = self.is_dmenu_mode;
+        let print_mode = self.print_mode;
         let lazy_state_for_keys = self.lazy_state.clone();
         let provider_descs = self.provider_descs.clone();
 
@@ -172,8 +173,8 @@ impl MainWindow {
                         );
                         gtk4::glib::Propagation::Stop
                     } else {
-                        // In dmenu mode, exit with cancel code (1)
-                        if is_dmenu_mode {
+                        // In dmenu and print mode, exit with cancel code (1)
+                        if is_dmenu_mode || print_mode {
                             std::process::exit(1);
                         }
                         window.close();
@@ -194,8 +195,8 @@ impl MainWindow {
                         );
                         gtk4::glib::Propagation::Stop
                     } else {
-                        // In dmenu mode, exit with cancel code (1)
-                        if is_dmenu_mode {
+                        // In dmenu and print mode, exit with cancel code (1)
+                        if is_dmenu_mode || print_mode {
                             std::process::exit(1);
                         }
                         window.close();
@@ -238,7 +239,7 @@ impl MainWindow {
                     }
                     gtk4::glib::Propagation::Stop
                 }
-                Key::Right if !submenu_state.borrow().active => {
+                Key::Right if !submenu_state.borrow().active && !print_mode => {
                     let selected = results_list
                         .selected_row()
                         .or_else(|| results_list.row_at_index(0));

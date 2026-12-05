@@ -867,6 +867,7 @@ pub fn run_dmenu(prompt: Option<String>) -> ! {
         mode: Some(crate::providers::ProviderType::Dmenu),
         profile: None,
         prompt,
+        print: false,
         command: None,
     };
     std::process::exit(crate::ui::run(args));

@@ -17,6 +17,7 @@ EXAMPLES:
     owlry -m auto                   Launch UI, auto mode (explicit)
     owlry -m app                    Applications only
     owlry --profile dev             Use a named profile from config
+    owlry -m emoji --print          Print the chosen emoji instead of copying it
 
     owlry daemon                    Run the daemon (alias: owlry -d)
     owlry dmenu [-p <prompt>]       dmenu-compatible mode (reads from stdin)
@@ -56,6 +57,12 @@ pub struct CliArgs {
     /// Custom prompt text for the search input (mainly useful in dmenu mode).
     #[arg(long, short = 'p', value_name = "TEXT")]
     pub prompt: Option<String>,
+
+    /// Print the chosen result's text to stdout instead of running it, with
+    /// no added newline. Exits 1 when cancelled. Covers results that carry
+    /// text (emoji, clipboard history, rofimoji, dmenu entries).
+    #[arg(long, conflicts_with = "daemon")]
+    pub print: bool,
 
     #[command(subcommand)]
     pub command: Option<Command>,
@@ -141,6 +148,14 @@ mod tests {
         assert!(args.profile.is_none());
         assert!(args.prompt.is_none());
         assert!(args.command.is_none());
+    }
+
+    #[test]
+    fn print_flag_parses_and_conflicts_with_daemon() {
+        let args = CliArgs::try_parse_from(["owlry", "-m", "emoji", "--print"]).unwrap();
+        assert!(args.print);
+        assert!(!CliArgs::try_parse_from(["owlry"]).unwrap().print);
+        assert!(CliArgs::try_parse_from(["owlry", "-d", "--print"]).is_err());
     }
 
     #[test]

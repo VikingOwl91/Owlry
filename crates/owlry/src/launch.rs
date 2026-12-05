@@ -57,6 +57,61 @@ pub fn handle_item_action(
     true
 }
 
+/// Record this launch for frecency tracking (via backend).
+fn record_frecency(item: &LaunchItem, config: &Config, backend: &RefCell<SearchBackend>) {
+    if config.providers.frecency {
+        let provider_str = item.provider.to_string();
+        backend.borrow_mut().record_launch(&item.id, &provider_str);
+        #[cfg(feature = "dev-logging")]
+        debug!("[UI] Recorded frecency launch for: {}", item.id);
+    }
+}
+
+/// The text a print-mode pick (`owlry --print`) writes for `item`, taken from
+/// what the item would otherwise copy: a stdin payload is its input, a pipe
+/// (clipboard history) is its source program's output, a dmenu entry is its
+/// name. Items that only run something have no text.
+pub fn selection_text(item: &LaunchItem) -> Result<String, String> {
+    if matches!(item.provider, ProviderType::Dmenu) {
+        return Ok(item.name.clone());
+    }
+    match &item.activation {
+        ItemActivation::Stdin { input, .. } => Ok(input.clone()),
+        ItemActivation::Pipe {
+            source_program,
+            source_args,
+            ..
+        } => {
+            let output = Command::new(source_program)
+                .args(source_args)
+                .stdin(Stdio::null())
+                .output()
+                .map_err(|e| format!("could not run {source_program}: {e}"))?;
+            if !output.status.success() {
+                return Err(format!("{source_program} failed ({})", output.status));
+            }
+            String::from_utf8(output.stdout).map_err(|_| format!("'{}' is not text", item.name))
+        }
+        _ => Err(format!("'{}' has no text to print", item.name)),
+    }
+}
+
+/// Print-mode pick: write the item's text to stdout exactly as it is, with no
+/// added newline, so a wrapper can hand it to a typer unchanged. Records the
+/// pick for frecency like a launch would.
+pub fn print_selection(
+    item: &LaunchItem,
+    config: &Config,
+    backend: &RefCell<SearchBackend>,
+) -> Result<(), String> {
+    let text = selection_text(item)?;
+    record_frecency(item, config, backend);
+    let mut out = std::io::stdout().lock();
+    out.write_all(text.as_bytes())
+        .and_then(|()| out.flush())
+        .map_err(|e| format!("could not write to stdout: {e}"))
+}
+
 fn launch_item(item: &LaunchItem, config: &Config, backend: &RefCell<SearchBackend>) {
     // dmenu mode: print selection to stdout instead of executing
     if matches!(item.provider, ProviderType::Dmenu) {
@@ -64,13 +119,7 @@ fn launch_item(item: &LaunchItem, config: &Config, backend: &RefCell<SearchBacke
         return;
     }
 
-    // Record this launch for frecency tracking (via backend)
-    if config.providers.frecency {
-        let provider_str = item.provider.to_string();
-        backend.borrow_mut().record_launch(&item.id, &provider_str);
-        #[cfg(feature = "dev-logging")]
-        debug!("[UI] Recorded frecency launch for: {}", item.id);
-    }
+    record_frecency(item, config, backend);
 
     info!("Launching: {} ({})", item.name, item.command);
 
@@ -991,6 +1040,71 @@ mod tests {
             tags: Vec::new(),
             source,
         }
+    }
+
+    #[test]
+    fn selection_text_of_a_stdin_item_is_its_input() {
+        let it = activation_item(
+            ItemActivation::Stdin {
+                program: "wl-copy".into(),
+                args: Vec::new(),
+                input: "😀".into(),
+            },
+            ItemSource::Core,
+        );
+        assert_eq!(selection_text(&it).as_deref(), Ok("😀"));
+    }
+
+    #[test]
+    fn selection_text_of_a_dmenu_item_is_its_name() {
+        let it = item(ProviderType::Dmenu, "dmenu:0");
+        assert_eq!(selection_text(&it).as_deref(), Ok("x"));
+    }
+
+    #[test]
+    fn selection_text_of_a_pipe_item_is_its_source_output() {
+        let it = activation_item(
+            ItemActivation::Pipe {
+                source_program: "printf".into(),
+                source_args: vec!["%s".into(), "a\nb".into()],
+                dest_program: "wl-copy".into(),
+                dest_args: Vec::new(),
+            },
+            ItemSource::Core,
+        );
+        assert_eq!(selection_text(&it).as_deref(), Ok("a\nb"));
+    }
+
+    #[test]
+    fn selection_text_rejects_a_failing_or_binary_source() {
+        let pipe = |program: &str, args: &[&str]| {
+            activation_item(
+                ItemActivation::Pipe {
+                    source_program: program.into(),
+                    source_args: args.iter().map(|a| (*a).to_string()).collect(),
+                    dest_program: "wl-copy".into(),
+                    dest_args: Vec::new(),
+                },
+                ItemSource::Core,
+            )
+        };
+        assert!(selection_text(&pipe("false", &[])).is_err());
+        assert!(selection_text(&pipe("printf", &["\\377"])).is_err());
+        assert!(selection_text(&pipe("owlry-no-such-program", &[])).is_err());
+    }
+
+    #[test]
+    fn selection_text_rejects_items_that_only_run_something() {
+        let launch = item(ProviderType::Application, "a.desktop");
+        assert!(selection_text(&launch).is_err());
+        let argv = activation_item(
+            ItemActivation::Argv {
+                program: "true".into(),
+                args: Vec::new(),
+            },
+            ItemSource::Core,
+        );
+        assert!(selection_text(&argv).is_err());
     }
 
     #[test]

@@ -60,6 +60,7 @@ owlry -m auto                  launch the UI in auto mode (explicit)
 owlry -m <mode>                launch the UI in one provider mode
 owlry --profile <name>         launch the UI with a named profile
 owlry -p <text>                custom search prompt
+owlry -m <mode> --print        print the chosen result's text instead of running it
 
 owlry -d                       run the daemon (alias: owlry daemon)
 owlry dmenu [-p <prompt>]      read stdin, print the selection
@@ -85,6 +86,26 @@ keybind can therefore open and close the launcher.
 
 If the daemon is not running, the UI tries to start `owlry.service` through
 the systemd user manager and retries the socket connection.
+
+## Print mode
+
+`--print` runs the normal UI, but picking a result writes its text to stdout
+instead of running it. Esc exits 1. The text is written as is, without a
+trailing newline, so a wrapper can pass it to a typer unchanged. This covers
+results that carry text: emoji, clipboard history, rofimoji and dmenu entries.
+Results that only run something (applications, commands, power) are refused
+with a notification, and the Right Arrow action menu is off.
+
+```bash
+# Type the chosen emoji into the window that had focus before the launcher
+text=$(owlry -m emoji --print) && wtype -- "$text"
+
+# Clipboard history works the same way
+text=$(owlry -m clipboard --print) && wtype -- "$text"
+```
+
+Clipboard entries that are not text (images) are refused. The shell's `$(...)`
+drops trailing newlines, so a multi-line entry that ends in one loses it.
 
 ## dmenu mode
 
