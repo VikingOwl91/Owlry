@@ -7,13 +7,14 @@ use owlkit::Rect;
 use owlkit::canvas::Canvas;
 use owlkit::cosmic_text::SwashCache;
 use owlkit::icons::Icons;
-use owlkit::kit::{self, Fonts, Input, Memory, Ui};
+use owlkit::kit::{self, Fonts, Input, Memory, TextField, Ui};
 use owlkit::text::{self, Align, Line, Lines, Public, Style, Text};
 use owlkit::tiny_skia::{
     Color, FillRule, FilterQuality, Paint, PathBuilder, PixmapPaint, Stroke, Transform,
 };
 
 use super::model::{Model, Part};
+use super::palette::Palette;
 use crate::providers::{LaunchItem, ProviderType};
 use crate::ui::labels;
 
@@ -33,6 +34,41 @@ pub const ROW: f32 = 60.0;
 const ICON: f32 = 32.0;
 /// The hints line's height.
 const HINTS: f32 = 24.0;
+
+// The look of the parts, from the GTK client's `resources/base.css`, in
+// logical pixels; alphas are a colour's opacity over the panel.
+/// The panel's fill and its edge.
+const PANEL_ALPHA: f32 = 0.95;
+const PANEL_EDGE_ALPHA: f32 = 0.6;
+/// The field and the selected row round this much less than the panel.
+const INNER_ROUNDING: f32 = 4.0;
+/// Pills: the mode, the tabs and the badges.
+const PILL_RADIUS: f32 = 6.0;
+/// The mode pill: its fill, and its text's inset on each side.
+const MODE_ALPHA: f32 = 0.15;
+const MODE_PAD: f32 = 12.0;
+/// A tab: its text's padding on each side, the gap to the next tab, how far
+/// it sits inside the header above and below, and its fill on and off.
+const TAB_PAD: f32 = 10.0;
+const TAB_GAP: f32 = 4.0;
+const TAB_INSET: f32 = 2.0;
+const TAB_ON_ALPHA: f32 = 0.25;
+const TAB_OFF_ALPHA: f32 = 0.6;
+/// The search field: its fill, its focused edge, its text's inset.
+const FIELD_ALPHA: f32 = 0.8;
+const FIELD_EDGE: f32 = 2.0;
+const FIELD_PAD: f32 = 16.0;
+/// A row: its padding, the selected row's fill, a text or emoji icon's
+/// size, and its text lines' height as a multiple of their size (the GTK
+/// row's line box, taller than [`LINE`]).
+const ROW_PAD: f32 = 12.0;
+const SELECTED_ALPHA: f32 = 0.18;
+const GLYPH_ICON: f32 = 24.0;
+const ROW_LINE: f32 = 1.5;
+/// A row's provider badge: height, text padding on each side, fill.
+const BADGE_HEIGHT: f32 = 20.0;
+const BADGE_PAD: f32 = 8.0;
+const BADGE_ALPHA: f32 = 0.2;
 
 /// The fonts, the lines kept between frames, the icon theme, and what
 /// owlkit's text field keeps between frames (its focus).
@@ -116,10 +152,13 @@ impl Painter {
     }
 }
 
-/// How many rows fit in a surface `h` logical pixels tall.
-pub fn rows_in_view(h: f32) -> usize {
-    let list = h - 2.0 * (MARGIN + PAD) - HEADER - FIELD - HINTS - 4.0 * GAP;
-    (list / ROW).floor().max(1.0) as usize
+/// How many rows fit in a surface `h` logical pixels tall: between the
+/// list's top and the hints line, a gap above it, as [`Layout::of`] places
+/// them.
+fn rows_in_view(h: f32) -> usize {
+    let list_top = MARGIN + PAD + HEADER + 2.0 * GAP + FIELD + GAP;
+    let hints_top = h - MARGIN - PAD - HINTS;
+    ((hints_top - GAP - list_top) / ROW).floor().max(1.0) as usize
 }
 
 /// Where the frame's parts sit, in buffer pixels.
@@ -215,8 +254,8 @@ pub fn panel(p: &mut Canvas<'_>, m: &Model, s: f32, (w, h): (f32, f32)) {
         p,
         l.panel,
         radius,
-        with_alpha(pal.bg, 0.95),
-        (with_alpha(pal.border, 0.6), s),
+        with_alpha(pal.bg, PANEL_ALPHA),
+        (with_alpha(pal.border, PANEL_EDGE_ALPHA), s),
     );
 }
 
@@ -229,6 +268,27 @@ pub(super) fn panel_shape(
     edge: (Color, f32),
 ) {
     rounded(p, r, radius, fill, Some(edge));
+}
+
+/// What every part of a frame paints with: the scale, the appearance's
+/// font size and (scaled) corner radius, and the palette.
+struct Pen<'a> {
+    s: f32,
+    font: f32,
+    radius: f32,
+    pal: &'a Palette,
+}
+
+impl Pen<'_> {
+    /// `v` logical pixels, in buffer pixels.
+    fn px(&self, v: f32) -> f32 {
+        v * self.s
+    }
+
+    /// Plain text `less` logical pixels smaller than the appearance's size.
+    fn text(&self, less: f32) -> Style {
+        Style::plain((self.font - less) * self.s)
+    }
 }
 
 /// Paints the frame `(w, h)` buffer pixels at scale `s`, as far as the
@@ -245,293 +305,233 @@ pub fn frame(
     if with_panel {
         panel(p, m, s, (w, h));
     }
-    let pal = &m.palette;
-    let (bg2, text_c, text2, accent, bright) = (
-        pal.bg_secondary,
-        pal.text,
-        pal.text_secondary,
-        pal.accent,
-        pal.accent_bright,
-    );
-    let radius = m.config.appearance.border_radius as f32 * s;
-    let font = m.config.appearance.font_size as f32;
-
     let l = Layout::of(s, (w, h));
-    let reach = REACH * s;
-    let (x, inner_w) = (l.header.x, l.header.width);
-
-    // The tabs, right; the mode pill, left, in the room they leave.
-    if p.near(l.header, reach) {
-        let y = l.header.y;
-        let tab_style = Style::plain((font - 3.0) * s);
-        let mut tx = x + inner_w;
-        for (i, ptype) in m.tab_order.iter().enumerate().rev() {
-            let meta = labels::meta(ptype, &m.descs);
-            let label = labels::tab_label(i, &meta);
-            let tw = painter.width(&label, tab_style) + 20.0 * s;
-            tx -= tw;
-            let r = Rect {
-                x: tx,
-                y: y + 2.0 * s,
-                width: tw,
-                height: (HEADER - 4.0) * s,
-            };
-            let on = m.filter.is_enabled(ptype.clone());
-            let badge = pal.badge(&ptype.to_string());
-            rounded(
-                p,
-                r,
-                6.0 * s,
-                if on {
-                    with_alpha(badge, 0.25)
-                } else {
-                    with_alpha(bg2, 0.6)
-                },
-                None,
-            );
-            let c = if on { badge } else { text2 };
-            painter.text(
-                p,
-                Text::Kept(Public::shown(&label)),
-                r,
-                tab_style,
-                c,
-                Align::Center,
-            );
-            tx -= 4.0 * s;
-        }
-        let mode_style = Style::plain((font - 2.0) * s);
-        // A pixel of slack: shaped to its own width exactly, a line can round
-        // over and end in an ellipsis. At most the room the tabs leave, so a
-        // long submenu title ends in an ellipsis instead of running under them.
-        let mode_w =
-            (painter.width(&m.mode, mode_style).ceil() + 1.0 + 24.0 * s).min((tx - x).max(0.0));
-        let mode_r = Rect {
-            x,
-            y,
-            width: mode_w,
-            height: HEADER * s,
-        };
-        rounded(p, mode_r, 6.0 * s, with_alpha(accent, 0.15), None);
-        painter.text(
-            p,
-            Text::Once(&m.mode),
-            inset(mode_r, 12.0 * s),
-            mode_style,
-            accent,
-            Align::Left,
-        );
-    }
-
-    // The search field, focused.
-    let field = l.field;
-    if p.near(field, reach) {
-        rounded(
-            p,
-            field,
-            radius - 4.0 * s,
-            with_alpha(bg2, 0.8),
-            Some((accent, 2.0 * s)),
-        );
-        let text_r = Rect {
-            x: field.x + 16.0 * s,
-            width: field.width - 32.0 * s,
-            ..field
-        };
-        // Focused from the first frame, never by a key, so no ring shows.
-        painter.mem.focus.set(FIELD_ID);
-        let mut ui = Ui::new(
-            p,
-            &mut painter.fonts,
-            &pal.field,
-            s,
-            &painter.input,
-            &mut painter.mem,
-        );
-        ui.text_field(FIELD_ID, text_r, &mut m.edit, &m.placeholder, font);
-        ui.finish();
-    }
-
-    // The rows in view.
     m.keep_selected_in_view(l.rows);
+    let pen = Pen {
+        s,
+        font: m.config.appearance.font_size as f32,
+        radius: m.config.appearance.border_radius as f32 * s,
+        pal: &m.palette,
+    };
+    let reach = REACH * s;
+    if p.near(l.header, reach) {
+        header(p, painter, &pen, m, l.header);
+    }
+    if p.near(l.field, reach) {
+        field(p, painter, &pen, (&mut m.edit, &m.placeholder), l.field);
+    }
+    rows(p, painter, &pen, m, &l);
+    if p.near(l.hints, reach) {
+        let hints = Text::Kept(Public::shown(&m.hints));
+        let muted = pen.pal.text_secondary;
+        painter.text(p, hints, l.hints, pen.text(2.0), muted, Align::Center);
+    }
+}
+
+/// The tabs, right; the mode pill, left, in the room they leave.
+fn header(p: &mut Canvas<'_>, painter: &mut Painter, pen: &Pen<'_>, m: &Model, r: Rect) {
+    let tab_style = pen.text(3.0);
+    let mut tx = r.x + r.width;
+    for (i, ptype) in m.tab_order.iter().enumerate().rev() {
+        let label = labels::tab_label(i, &labels::meta(ptype, &m.descs));
+        let tw = painter.width(&label, tab_style) + pen.px(2.0 * TAB_PAD);
+        tx -= tw;
+        let tab = Rect {
+            x: tx,
+            y: r.y + pen.px(TAB_INSET),
+            width: tw,
+            height: pen.px(HEADER - 2.0 * TAB_INSET),
+        };
+        let on = m.filter.is_enabled(ptype.clone());
+        let badge = pen.pal.badge(&ptype.to_string());
+        let fill = if on {
+            with_alpha(badge, TAB_ON_ALPHA)
+        } else {
+            with_alpha(pen.pal.bg_secondary, TAB_OFF_ALPHA)
+        };
+        rounded(p, tab, pen.px(PILL_RADIUS), fill, None);
+        let c = if on { badge } else { pen.pal.text_secondary };
+        let label = Text::Kept(Public::shown(&label));
+        painter.text(p, label, tab, tab_style, c, Align::Center);
+        tx -= pen.px(TAB_GAP);
+    }
+    let mode_style = pen.text(2.0);
+    // A pixel of slack: shaped to its own width exactly, a line can round
+    // over and end in an ellipsis. At most the room the tabs leave, so a
+    // long submenu title ends in an ellipsis instead of running under them.
+    let mode_w = (painter.width(&m.mode, mode_style).ceil() + 1.0 + pen.px(2.0 * MODE_PAD))
+        .min((tx - r.x).max(0.0));
+    let pill = Rect {
+        width: mode_w,
+        height: pen.px(HEADER),
+        ..r
+    };
+    let accent = pen.pal.accent;
+    rounded(
+        p,
+        pill,
+        pen.px(PILL_RADIUS),
+        with_alpha(accent, MODE_ALPHA),
+        None,
+    );
+    let text = inset(pill, pen.px(MODE_PAD));
+    painter.text(
+        p,
+        Text::Once(&m.mode),
+        text,
+        mode_style,
+        accent,
+        Align::Left,
+    );
+}
+
+/// The search field, focused: its box, then owlkit's text field in it.
+fn field(
+    p: &mut Canvas<'_>,
+    painter: &mut Painter,
+    pen: &Pen<'_>,
+    (edit, placeholder): (&mut TextField, &str),
+    r: Rect,
+) {
+    let fill = with_alpha(pen.pal.bg_secondary, FIELD_ALPHA);
+    let edge = (pen.pal.accent, pen.px(FIELD_EDGE));
+    rounded(p, r, pen.radius - pen.px(INNER_ROUNDING), fill, Some(edge));
+    let text_r = Rect {
+        x: r.x + pen.px(FIELD_PAD),
+        width: r.width - pen.px(2.0 * FIELD_PAD),
+        ..r
+    };
+    // Focused from the first frame, never by a key, so no ring shows.
+    painter.mem.focus.set(FIELD_ID);
+    let mut ui = Ui::new(
+        p,
+        &mut painter.fonts,
+        &pen.pal.field,
+        pen.s,
+        &painter.input,
+        &mut painter.mem,
+    );
+    ui.text_field(FIELD_ID, text_r, edit, placeholder, pen.font);
+    ui.finish();
+}
+
+/// The rows in view, the selected one marked.
+fn rows(p: &mut Canvas<'_>, painter: &mut Painter, pen: &Pen<'_>, m: &Model, l: &Layout) {
+    let reach = REACH * pen.s;
     for (i, item) in m.results.iter().enumerate().skip(m.top).take(l.rows) {
         let r = Rect {
-            x,
-            y: l.list.y + (i - m.top) as f32 * ROW * s,
-            width: inner_w,
-            height: ROW * s,
+            y: l.list.y + (i - m.top) as f32 * ROW * pen.s,
+            height: pen.px(ROW),
+            ..l.list
         };
         if !p.near(r, reach) {
             continue;
         }
         let selected = i == m.selected;
         if selected {
-            rounded(p, r, radius - 4.0 * s, with_alpha(accent, 0.18), None);
+            let fill = with_alpha(pen.pal.accent, SELECTED_ALPHA);
+            rounded(p, r, pen.radius - pen.px(INNER_ROUNDING), fill, None);
         }
-        row(
-            p,
-            painter,
-            &m.palette,
-            item,
-            r,
-            s,
-            font,
-            selected,
-            (text_c, text2, bright),
-        );
-    }
-
-    // The hints, along the bottom.
-    if p.near(l.hints, reach) {
-        painter.text(
-            p,
-            Text::Kept(Public::shown(&m.hints)),
-            l.hints,
-            Style::plain((font - 2.0) * s),
-            text2,
-            Align::Center,
-        );
+        row(p, painter, pen, item, r, selected);
     }
 }
 
 /// One result: its icon, its name over its description, its provider badge.
-#[allow(clippy::too_many_arguments)]
 fn row(
     p: &mut Canvas<'_>,
     painter: &mut Painter,
-    pal: &super::palette::Palette,
+    pen: &Pen<'_>,
     item: &LaunchItem,
     r: Rect,
-    s: f32,
-    font: f32,
     selected: bool,
-    (text_c, text2, bright): (Color, Color, Color),
 ) {
-    let pad = 12.0 * s;
-    let icon = ICON * s;
+    let pad = pen.px(ROW_PAD);
+    let icon = pen.px(ICON);
     let ix = r.x + pad;
-    let iy = r.y + (r.height - icon) / 2.0;
-    icon_of(
-        p,
-        painter,
-        item,
-        Rect {
-            x: ix,
-            y: iy,
-            width: icon,
-            height: icon,
-        },
-        s,
-        text_c,
-    );
+    let icon_r = Rect {
+        x: ix,
+        y: r.y + (r.height - icon) / 2.0,
+        width: icon,
+        height: icon,
+    };
+    icon_of(p, painter, pen, item, icon_r);
 
     let provider = item.provider.to_string();
     let badge_style = Style {
-        size: (font - 4.0) * s,
+        size: (pen.font - 4.0) * pen.s,
         weight: 600,
-        spacing: 0.5 * s,
+        spacing: pen.px(0.5),
     };
     let badge_text = provider.to_uppercase();
-    let bw = painter.width(&badge_text, badge_style) + 16.0 * s;
+    let bw = painter.width(&badge_text, badge_style) + pen.px(2.0 * BADGE_PAD);
     let badge_r = Rect {
         x: r.x + r.width - pad - bw,
-        y: r.y + (r.height - 20.0 * s) / 2.0,
+        y: r.y + (r.height - pen.px(BADGE_HEIGHT)) / 2.0,
         width: bw,
-        height: 20.0 * s,
+        height: pen.px(BADGE_HEIGHT),
     };
-    let bc = pal.badge(&provider);
-    rounded(p, badge_r, 6.0 * s, with_alpha(bc, 0.2), None);
-    painter.text(
+    let bc = pen.pal.badge(&provider);
+    rounded(
         p,
-        Text::Kept(Public::shown(&badge_text)),
         badge_r,
-        badge_style,
-        bc,
-        Align::Center,
+        pen.px(PILL_RADIUS),
+        with_alpha(bc, BADGE_ALPHA),
+        None,
     );
+    let badge = Text::Kept(Public::shown(&badge_text));
+    painter.text(p, badge, badge_r, badge_style, bc, Align::Center);
 
     let tx = ix + icon + pad;
     let tw = (badge_r.x - pad - tx).max(1.0);
-    let name_c = if selected { bright } else { text_c };
-    let desc_c = if selected { bright } else { text2 };
+    let (name_c, desc_c) = if selected {
+        (pen.pal.accent_bright, pen.pal.accent_bright)
+    } else {
+        (pen.pal.text, pen.pal.text_secondary)
+    };
     let name_style = Style {
-        size: font * s,
+        size: pen.font * pen.s,
         weight: 500,
         spacing: 0.0,
     };
-    let name_h = font * s * 1.5;
-    match &item.description {
-        Some(desc) => {
-            let desc_style = Style::plain((font - 2.0) * s);
-            let desc_h = (font - 2.0) * s * 1.5;
-            let top = r.y + (r.height - name_h - desc_h) / 2.0;
-            let nr = Rect {
-                x: tx,
-                y: top,
-                width: tw,
-                height: name_h,
-            };
-            painter.text(
-                p,
-                Text::Kept(Public::shown(&item.name)),
-                nr,
-                name_style,
-                name_c,
-                Align::Left,
-            );
-            let dr = Rect {
-                x: tx,
-                y: top + name_h,
-                width: tw,
-                height: desc_h,
-            };
-            painter.text(
-                p,
-                Text::Kept(Public::shown(desc)),
-                dr,
-                desc_style,
-                desc_c,
-                Align::Left,
-            );
-        }
-        None => {
-            let nr = Rect {
-                x: tx,
-                y: r.y,
-                width: tw,
-                height: r.height,
-            };
-            painter.text(
-                p,
-                Text::Kept(Public::shown(&item.name)),
-                nr,
-                name_style,
-                name_c,
-                Align::Left,
-            );
-        }
-    }
+    let name = Text::Kept(Public::shown(&item.name));
+    let Some(desc) = &item.description else {
+        let line = Rect {
+            x: tx,
+            width: tw,
+            ..r
+        };
+        painter.text(p, name, line, name_style, name_c, Align::Left);
+        return;
+    };
+    let name_h = pen.font * pen.s * ROW_LINE;
+    let desc_style = pen.text(2.0);
+    let desc_h = (pen.font - 2.0) * pen.s * ROW_LINE;
+    let top = r.y + (r.height - name_h - desc_h) / 2.0;
+    let line = |y, height| Rect {
+        x: tx,
+        y,
+        width: tw,
+        height,
+    };
+    painter.text(p, name, line(top, name_h), name_style, name_c, Align::Left);
+    let desc = Text::Kept(Public::shown(desc));
+    let desc_r = line(top + name_h, desc_h);
+    painter.text(p, desc, desc_r, desc_style, desc_c, Align::Left);
 }
 
 /// The row's icon, as the GTK row picks it: `text:` and emoji as text, a
 /// path as a file, a name from the icon theme, else the provider's default.
-fn icon_of(
-    p: &mut Canvas<'_>,
-    painter: &mut Painter,
-    item: &LaunchItem,
-    r: Rect,
-    s: f32,
-    c: Color,
-) {
+fn icon_of(p: &mut Canvas<'_>, painter: &mut Painter, pen: &Pen<'_>, item: &LaunchItem, r: Rect) {
     let name = match item.icon.as_deref() {
         Some(t) if t.starts_with("text:") || !t.starts_with(|ch: char| ch.is_ascii()) => {
             let t = t.strip_prefix("text:").unwrap_or(t);
+            let glyph = Style::plain(pen.px(GLYPH_ICON));
             painter.text(
                 p,
                 Text::Kept(Public::shown(t)),
                 r,
-                Style::plain(24.0 * s),
-                c,
+                glyph,
+                pen.pal.text,
                 Align::Center,
             );
             return;
