@@ -57,6 +57,84 @@ const DEBOUNCE: Duration = Duration::from_millis(50);
 /// The panel's distance from the top of the output (the GTK client's).
 const TOP_MARGIN: i32 = 200;
 
+/// The empty panel of one frame size, as rows: a band starts from them
+/// instead of blending the panel's translucent fill and edge again. Only
+/// the rows the corners reach differ from one another; every row between
+/// them is the same, so one is kept for all.
+struct Ground {
+    /// Frame size and scale it was painted for.
+    key: (u32, u32, Scale),
+    /// Rows `0..split.0`, one row, rows `split.1..h`.
+    top: Vec<u8>,
+    middle: Vec<u8>,
+    bottom: Vec<u8>,
+    split: (u32, u32),
+}
+
+impl Ground {
+    /// The empty panel of a frame `(w, h)`, painted by `paint` straight
+    /// into the rows kept (no whole frame is allocated): the corners' rows
+    /// end at `split`, and one row stands for all between.
+    fn paint(
+        (w, h): (u32, u32),
+        split: (u32, u32),
+        key: (u32, u32, Scale),
+        mut paint: impl FnMut(&mut Canvas<'_>),
+    ) -> Ground {
+        let stride = w as usize * 4;
+        let mut rows = |y0: u32, y1: u32| {
+            let mut bytes = vec![0u8; (y1 - y0) as usize * stride];
+            if let Some(mut canvas) = Canvas::over(&mut bytes, w, y1 - y0, 0, y0 as i32) {
+                paint(&mut canvas);
+            }
+            bytes
+        };
+        // A row painted alone comes out a shade off: tiny-skia's antialiasing
+        // differs at a canvas's top and bottom edge. Paint a few rows of the
+        // straight part and keep one from their middle.
+        let middle = if split.0 < split.1 {
+            let (y0, y1) = (split.0, (split.0 + 9).min(split.1));
+            let at = (y1 - y0) as usize / 2 * stride;
+            rows(y0, y1)[at..at + stride].to_vec()
+        } else {
+            Vec::new()
+        };
+        Ground {
+            key,
+            top: rows(0, split.0),
+            middle,
+            bottom: rows(split.1, h),
+            split,
+        }
+    }
+
+    /// Fills `rows`, the frame's rows from `y0` on, with the empty panel.
+    fn fill(&self, rows: &mut [u8], y0: u32, stride: usize) {
+        for (i, row) in rows.chunks_exact_mut(stride).enumerate() {
+            let y = y0 as usize + i;
+            let src = if y < self.split.0 as usize {
+                &self.top[y * stride..(y + 1) * stride]
+            } else if y >= self.split.1 as usize {
+                let y = y - self.split.1 as usize;
+                &self.bottom[y * stride..(y + 1) * stride]
+            } else {
+                &self.middle[..]
+            };
+            row.copy_from_slice(src);
+        }
+    }
+}
+
+/// Whether the bench asked for every frame painted from nothing: then the
+/// panel is painted too, so the pixel check compares the kept rows with a
+/// panel actually painted.
+fn paint_panel_always() -> bool {
+    #[cfg(feature = "bench-exit")]
+    return crate::bench::full_repaint();
+    #[cfg(not(feature = "bench-exit"))]
+    false
+}
+
 /// The last frame painted, kept so the next repaints only what changed.
 struct Kept {
     pixmap: Pixmap,
@@ -93,6 +171,7 @@ struct App {
     painter: Painter,
     model: Model,
     kept: Option<Kept>,
+    ground: Option<Ground>,
     queries: Scheduler<Answer>,
     debounce: Option<RegistrationToken>,
     /// The exit code, once the window is to close.
@@ -173,6 +252,7 @@ pub fn run(model: Model, painter: Painter) -> Result<i32, String> {
         painter,
         model,
         kept: None,
+        ground: None,
         queries,
         debounce: None,
         exit: None,
@@ -217,11 +297,8 @@ impl App {
                 // The panel's corners are painted whole: tiny-skia cuts a
                 // curve at the canvas's edge, and a corner cut at a band's
                 // edge comes out a shade off the one around it.
-                let corner = self.model.config.appearance.border_radius as f32 * s + reach;
-                let corners = (
-                    (l.panel.y + corner).ceil() as u32,
-                    (l.panel.y + l.panel.height - corner).floor() as u32,
-                );
+                let radius = self.model.config.appearance.border_radius as f32 * s;
+                let corners = l.corner_rows(radius, s, h);
                 let parts = look.changed(&k.look);
                 merge(
                     parts
@@ -261,9 +338,20 @@ impl App {
             return;
         };
         let stride = w as usize * 4;
+        let ground = if paint_panel_always() {
+            None
+        } else {
+            if self.ground.as_ref().map(|g| g.key) != Some((w, h, self.scale)) {
+                self.ground = ground_of(&self.model, self.scale, (w, h));
+            }
+            self.ground.as_ref()
+        };
         for &(y0, y1) in &bands {
             let rows = &mut kept.pixmap.data_mut()[y0 as usize * stride..y1 as usize * stride];
-            rows.fill(0);
+            match ground {
+                Some(g) => g.fill(rows, y0, stride),
+                None => rows.fill(0),
+            }
             if let Some(mut canvas) = Canvas::over(rows, w, y1 - y0, 0, y0 as i32) {
                 draw::frame(
                     &mut canvas,
@@ -271,6 +359,7 @@ impl App {
                     &mut self.model,
                     s,
                     (w as f32, h as f32),
+                    ground.is_none(),
                 );
             }
         }
@@ -413,6 +502,16 @@ impl App {
             log::warn!("clipboard read: {e}");
         }
     }
+}
+
+/// The empty panel of a frame `(w, h)` at `scale`, painted once.
+fn ground_of(model: &Model, scale: Scale, (w, h): (u32, u32)) -> Option<Ground> {
+    let s = scale.factor();
+    let radius = model.config.appearance.border_radius as f32 * s;
+    let split = draw::Layout::of(s, (w as f32, h as f32)).corner_rows(radius, s, h);
+    Some(Ground::paint((w, h), split, (w, h, scale), |canvas| {
+        draw::panel(canvas, model, s, (w as f32, h as f32))
+    }))
 }
 
 /// The rows of a frame `h` pixels tall that `r` covers, with `reach` more
@@ -815,6 +914,33 @@ mod tests {
         assert_eq!(whole_corners((26, 60), (30, 600), 650), (0, 60));
         assert_eq!(whole_corners((40, 60), (30, 600), 650), (40, 60));
         assert_eq!(whole_corners((590, 610), (30, 600), 650), (590, 650));
+    }
+
+    #[test]
+    fn ground_rows_are_the_painted_panel() {
+        use owlkit::tiny_skia::Color;
+        for (s, radius) in [(1.0, 12.0), (1.5, 18.0), (2.0, 0.0)] {
+            let (w, h) = ((850.0 * s) as u32, (650.0 * s) as u32);
+            let l = draw::Layout::of(s, (w as f32, h as f32));
+            let mut pixmap = Pixmap::new(w, h).unwrap();
+            let mut canvas = Canvas::over(pixmap.data_mut(), w, h, 0, 0).unwrap();
+            let fill = Color::from_rgba8(30, 30, 40, 242);
+            let edge = (Color::from_rgba8(200, 100, 200, 153), s);
+            draw::panel_shape(&mut canvas, l.panel, radius, fill, edge);
+            let stride = w as usize * 4;
+            let split = l.corner_rows(radius, s, h);
+            let ground = Ground::paint((w, h), split, (w, h, Scale::ONE), |c| {
+                draw::panel_shape(c, l.panel, radius, fill, edge)
+            });
+            let mut rows = vec![0u8; pixmap.data().len()];
+            ground.fill(&mut rows, 0, stride);
+            assert!(rows == pixmap.data(), "whole frame at scale {s}");
+            // A band from the middle starts at its own row.
+            let (y0, y1) = (h / 3, h / 2);
+            let mut band = vec![0u8; (y1 - y0) as usize * stride];
+            ground.fill(&mut band, y0, stride);
+            assert!(band == pixmap.data()[y0 as usize * stride..y1 as usize * stride]);
+        }
     }
 
     #[test]

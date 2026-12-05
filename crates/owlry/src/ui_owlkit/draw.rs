@@ -183,6 +183,16 @@ impl Layout {
         }
     }
 
+    /// The rows above the first and from the last that a panel corner with
+    /// `radius` (and its antialiased edge) reaches into; every row between
+    /// is the same row of panel.
+    pub fn corner_rows(&self, radius: f32, s: f32, h: u32) -> (u32, u32) {
+        let corner = radius + REACH * s;
+        let top = ((self.panel.y + corner).ceil().max(0.0) as u32).min(h);
+        let bottom = ((self.panel.y + self.panel.height - corner).floor().max(0.0) as u32).min(h);
+        (top, bottom.max(top))
+    }
+
     pub fn of_part(&self, part: Part) -> Rect {
         match part {
             Part::Header => self.header,
@@ -193,13 +203,48 @@ impl Layout {
     }
 }
 
+/// The empty panel of a frame `(w, h)` buffer pixels at scale `s`: its
+/// translucent fill and its edge.
+pub fn panel(p: &mut Canvas<'_>, m: &Model, s: f32, (w, h): (f32, f32)) {
+    let pal = &m.palette;
+    let radius = m.config.appearance.border_radius as f32 * s;
+    let l = Layout::of(s, (w, h));
+    panel_shape(
+        p,
+        l.panel,
+        radius,
+        with_alpha(pal.bg, 0.95),
+        (with_alpha(pal.border, 0.6), s),
+    );
+}
+
+/// The panel's rounded box, filled and edged.
+pub(super) fn panel_shape(
+    p: &mut Canvas<'_>,
+    r: Rect,
+    radius: f32,
+    fill: Color,
+    edge: (Color, f32),
+) {
+    rounded(p, r, radius, fill, Some(edge));
+}
+
 /// Paints the frame `(w, h)` buffer pixels at scale `s`, as far as the
 /// canvas reaches: a canvas over a band of the frame repaints that band.
-pub fn frame(p: &mut Canvas<'_>, painter: &mut Painter, m: &mut Model, s: f32, (w, h): (f32, f32)) {
+/// Without `with_panel`, the canvas already holds the empty panel.
+pub fn frame(
+    p: &mut Canvas<'_>,
+    painter: &mut Painter,
+    m: &mut Model,
+    s: f32,
+    (w, h): (f32, f32),
+    with_panel: bool,
+) {
+    if with_panel {
+        panel(p, m, s, (w, h));
+    }
     let pal = &m.palette;
-    let (bg, border, bg2, text_c, text2, accent, bright) = (
-        with_alpha(pal.bg, 0.95),
-        with_alpha(pal.border, 0.6),
+    let (bg2, text_c, text2, accent, bright) = (
         pal.bg_secondary,
         pal.text,
         pal.text_secondary,
@@ -211,7 +256,6 @@ pub fn frame(p: &mut Canvas<'_>, painter: &mut Painter, m: &mut Model, s: f32, (
 
     let l = Layout::of(s, (w, h));
     let reach = REACH * s;
-    rounded(p, l.panel, radius, bg, Some((border, s)));
     let (x, inner_w) = (l.header.x, l.header.width);
 
     // The mode pill, left; the tabs, right.
