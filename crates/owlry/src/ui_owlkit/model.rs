@@ -153,6 +153,25 @@ impl Model {
         Model::with(args, config, backend, palette)
     }
 
+    /// A tile of the themes sheet: `items` found for `query`, drawn in
+    /// `palette`, with the default config and no daemon. Its frecency store
+    /// loads and writes nothing.
+    #[cfg(test)]
+    pub(super) fn sample(palette: Palette, query: &str, items: Vec<LaunchItem>) -> Model {
+        use crate::data::FrecencyStore;
+        use crate::providers::ProviderManager;
+        use clap::Parser;
+        let backend = SearchBackend::Local {
+            providers: Box::new(ProviderManager::new(Vec::new(), Vec::new())),
+            frecency: FrecencyStore::at(std::path::PathBuf::new()),
+        };
+        let args = CliArgs::parse_from(["owlry"]);
+        let mut m = Model::with(&args, Config::default(), backend, palette);
+        m.edit = TextField::new(query);
+        m.show(items);
+        m
+    }
+
     /// A model that searches through `backend` and draws in `palette`.
     fn with(args: &CliArgs, config: Config, mut backend: SearchBackend, palette: Palette) -> Model {
         let filter = ProviderFilter::for_launch(args, &config);

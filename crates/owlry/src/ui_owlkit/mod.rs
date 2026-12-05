@@ -10,6 +10,8 @@
 mod draw;
 mod model;
 mod palette;
+#[cfg(test)]
+mod sheet;
 mod window;
 
 use crate::cli::CliArgs;

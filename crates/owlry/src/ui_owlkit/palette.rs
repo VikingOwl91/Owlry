@@ -36,6 +36,13 @@ impl Palette {
         Palette::over(base, &appearance.colors)
     }
 
+    /// A variant's own colours, without a user's tokens: a tile of the
+    /// themes sheet.
+    #[cfg(test)]
+    pub fn of(variant: &Variant) -> Palette {
+        Palette::over(roles(variant), &ThemeColors::default())
+    }
+
     /// `base`'s colours (bg, bg_secondary, border, text, text_secondary,
     /// accent, accent_bright) under the user's colour tokens `c`.
     fn over(base: [u32; 7], c: &ThemeColors) -> Palette {

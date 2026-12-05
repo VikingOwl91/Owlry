@@ -67,6 +67,12 @@ verify: fmt-check check test audit
 clean:
     cargo clean
 
+# === Docs ===
+
+# Redraw docs/themes.png: the owlkit client in every theme owlkit ships.
+themes:
+    cargo test --features owlkit-ui --lib ui_owlkit::sheet -- --ignored
+
 # === Install (local dev) ===
 
 install-local:
