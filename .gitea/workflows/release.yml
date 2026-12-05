@@ -181,13 +181,21 @@ jobs:
             namcap PKGBUILD *.pkg.tar.zst || true"
           cat /home/builder/pkg/.SRCINFO
           # The owlry-git recipe builds main on the user's machine, so it is not
-          # built here: its checksums are refreshed (the helper files are the
-          # same as owlry's), its .SRCINFO generated and namcap reads it. cp
-          # follows the symlinks to aur/owlry's helper files.
+          # built here: its pkgver is set to the release's, its checksums are
+          # refreshed (the helper files are the same as owlry's), its .SRCINFO
+          # generated and namcap reads it. cp follows the symlinks to
+          # aur/owlry's helper files.
           su builder -c "
             set -euo pipefail
             rm -rf ~/pkg-git && mkdir ~/pkg-git && cd ~/pkg-git
             cp ~/owlry/aur/owlry-git/PKGBUILD ~/owlry/aur/owlry-git/owlry.install ~/owlry/aur/owlry-git/owlry-user-migrate* .
+            # The recipe's pkgver() takes the version from git when it is built,
+            # and --printsrcinfo does not run it. Set the same value here, so the
+            # AUR lists the release instead of the version of the last recipe
+            # change. Keep the sed in step with pkgver().
+            ver=\$(git -C ~/owlry describe --long --tags --abbrev=7 --match 'v*' --match 'owlry-v*' |
+              sed -e 's/^owlry-v//' -e 's/^v//' -e 's/\([^-]*-g\)/r\1/' -e 's/-/./g')
+            sed -i \"s/^pkgver=.*/pkgver=\$ver/\" PKGBUILD
             updpkgsums
             makepkg --printsrcinfo > .SRCINFO
             namcap PKGBUILD || true"
@@ -225,10 +233,10 @@ jobs:
             done
           fi
 
-      # owlry gets this release; owlry-git gets its recipe only when that
-      # changed (an unchanged recipe is an empty commit and is skipped), never
-      # for new commits on main. Also in a dry run, up to the push: the clones
-      # prove the key.
+      # owlry gets this release; owlry-git gets its recipe, with the release's
+      # version, only when that changed (an unchanged recipe is an empty commit
+      # and is skipped), never for new commits on main. Also in a dry run, up
+      # to the push: the clones prove the key.
       - name: Bump owlry and owlry-git on the AUR
         env:
           AUR_SSH_KEY: ${{ secrets.VIKINGOWL_AUR_SSH_KEY }}
