@@ -8,7 +8,6 @@
 pub mod app;
 pub mod application_watcher;
 pub mod backend;
-#[cfg(feature = "bench-exit")]
 pub mod bench;
 pub mod cli;
 pub mod client;
@@ -29,6 +28,8 @@ pub mod scope;
 pub mod server;
 pub mod theme;
 pub mod ui;
+#[cfg(feature = "owlkit-ui")]
+pub mod ui_owlkit;
 
 // mlua and glob are plain dependencies on purpose (see the mlua line in
 // Cargo.toml); without the `lua` feature nothing else names them.

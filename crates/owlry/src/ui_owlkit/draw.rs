@@ -1,0 +1,685 @@
+//! One frame of the launcher, painted on the CPU into the surface's buffer:
+//! the panel, the mode and the tabs, the search field, the rows in view and
+//! the hints. Sizes are the GTK client's (`resources/base.css`), in logical
+//! pixels times the scale `s`.
+
+use owlkit::Rect;
+use owlkit::canvas::Canvas;
+use owlkit::cosmic_text::SwashCache;
+use owlkit::icons::Icons;
+use owlkit::kit::{self, Fonts, Input, Memory, TextField, Ui};
+use owlkit::text::{self, Align, Line, Lines, Public, Style, Text};
+use owlkit::tiny_skia::{
+    Color, FillRule, FilterQuality, Paint, PathBuilder, PixmapPaint, Stroke, Transform,
+};
+
+use super::model::{Model, Part};
+use super::palette::Palette;
+use crate::providers::LaunchItem;
+use crate::ui::icon::{self, IconKind};
+use crate::ui::labels;
+
+/// Around the panel, and inside it (`.owlry-main`).
+const MARGIN: f32 = 16.0;
+const PAD: f32 = 12.0;
+/// Between the panel's parts.
+const GAP: f32 = 8.0;
+/// The header's height (mode pill and tab pills).
+const HEADER: f32 = 28.0;
+/// The search field's height (`.owlry-search`: 24 + 2 × 12 padding + 2 × 2 border).
+const FIELD: f32 = 52.0;
+/// Text lines are this times their size tall, as owlkit shapes them.
+const LINE: f32 = 1.3;
+/// A result row's height, and its icon's size.
+pub const ROW: f32 = 60.0;
+const ICON: f32 = 32.0;
+/// The hints line's height.
+const HINTS: f32 = 24.0;
+
+// The look of the parts, from the GTK client's `resources/base.css`, in
+// logical pixels; alphas are a colour's opacity over the panel.
+/// The panel's fill and its edge.
+const PANEL_ALPHA: f32 = 0.95;
+const PANEL_EDGE_ALPHA: f32 = 0.6;
+/// The field and the selected row round this much less than the panel.
+const INNER_ROUNDING: f32 = 4.0;
+/// Pills: the mode, the tabs and the badges.
+const PILL_RADIUS: f32 = 6.0;
+/// The mode pill: its fill, and its text's inset on each side.
+const MODE_ALPHA: f32 = 0.15;
+const MODE_PAD: f32 = 12.0;
+/// A tab: its text's padding on each side, the gap to the next tab, how far
+/// it sits inside the header above and below, and its fill on and off.
+const TAB_PAD: f32 = 10.0;
+const TAB_GAP: f32 = 4.0;
+const TAB_INSET: f32 = 2.0;
+const TAB_ON_ALPHA: f32 = 0.25;
+const TAB_OFF_ALPHA: f32 = 0.6;
+/// The search field: its fill, its focused edge, its text's inset.
+const FIELD_ALPHA: f32 = 0.8;
+const FIELD_EDGE: f32 = 2.0;
+const FIELD_PAD: f32 = 16.0;
+/// A row: its padding, the selected row's fill, a text or emoji icon's
+/// size, and its text lines' height as a multiple of their size (the GTK
+/// row's line box, taller than [`LINE`]).
+const ROW_PAD: f32 = 12.0;
+const SELECTED_ALPHA: f32 = 0.18;
+const GLYPH_ICON: f32 = 24.0;
+const ROW_LINE: f32 = 1.5;
+/// A row's provider badge: height, text padding on each side, fill.
+const BADGE_HEIGHT: f32 = 20.0;
+const BADGE_PAD: f32 = 8.0;
+const BADGE_ALPHA: f32 = 0.2;
+
+/// The fonts, the lines kept between frames, the icon theme, and what
+/// owlkit's text field keeps between frames (its focus).
+pub struct Painter {
+    pub fonts: Fonts,
+    pub lines: Lines,
+    pub icons: Icons,
+    /// The field is focused for good; the keys reach it through the model,
+    /// never through a frame's input, which stays empty.
+    mem: Memory,
+    input: Input,
+}
+
+/// The search field's id in the kit.
+const FIELD_ID: kit::Id = 1;
+
+impl Painter {
+    pub fn load(icons: Icons) -> Painter {
+        let fonts = owlkit::fonts::load_with(None, &["Bold"]);
+        for note in &fonts.notes {
+            log::info!("owlkit {note}");
+        }
+        Painter {
+            fonts: Fonts {
+                system: fonts.system,
+                family: fonts.family,
+                glyphs: SwashCache::new(),
+            },
+            // The rows in view, their descriptions and badges, the tabs:
+            // a few dozen lines a frame.
+            lines: Lines::default(),
+            icons,
+            mem: Memory::default(),
+            input: Input::default(),
+        }
+    }
+
+    /// Draws one line of `t` in the box `r`, centred on its height.
+    #[allow(clippy::too_many_arguments)]
+    fn text(
+        &mut self,
+        p: &mut Canvas<'_>,
+        t: Text<'_>,
+        r: Rect,
+        style: Style,
+        c: Color,
+        align: Align,
+    ) {
+        let family = &self.fonts.family;
+        let fonts = &mut self.fonts.system;
+        let mut once;
+        let buffer = match t {
+            Text::Kept(public) => self.lines.get(public, style, r.width, || {
+                text::shape(fonts, family, public.as_str(), style, r.width)
+            }),
+            Text::Once(s) => {
+                once = text::shape(fonts, family, s, style, r.width);
+                &mut once
+            }
+        };
+        let line = Line {
+            text: t,
+            x: r.x,
+            y: r.y,
+            style,
+            color: c,
+            max_width: r.width,
+            align,
+        };
+        let baseline = (r.height - style.size * LINE) / 2.0 + style.size;
+        text::stamp(fonts, &mut self.fonts.glyphs, p, buffer, &line, baseline);
+    }
+
+    /// How wide `t` sets in `style`.
+    fn width(&mut self, t: &str, style: Style) -> f32 {
+        let family = &self.fonts.family;
+        let fonts = &mut self.fonts.system;
+        text::width(self.lines.get(Public::shown(t), style, f32::MAX, || {
+            text::shape(fonts, family, t, style, f32::MAX)
+        }))
+    }
+}
+
+/// How many rows fit in a surface `h` logical pixels tall: between the
+/// list's top and the hints line, a gap above it, as [`Layout::of`] places
+/// them.
+fn rows_in_view(h: f32) -> usize {
+    let list_top = MARGIN + PAD + HEADER + 2.0 * GAP + FIELD + GAP;
+    let hints_top = h - MARGIN - PAD - HINTS;
+    ((hints_top - GAP - list_top) / ROW).floor().max(1.0) as usize
+}
+
+/// Where the frame's parts sit, in buffer pixels.
+pub struct Layout {
+    pub panel: Rect,
+    pub header: Rect,
+    pub field: Rect,
+    /// The rows in view.
+    pub list: Rect,
+    pub hints: Rect,
+    /// How many rows fit.
+    pub rows: usize,
+}
+
+/// A stroke or an antialiased edge reaches this far (times the scale) past
+/// a part's box.
+pub const REACH: f32 = 2.0;
+
+impl Layout {
+    /// The layout of a frame `(w, h)` buffer pixels at scale `s`.
+    pub fn of(s: f32, (w, h): (f32, f32)) -> Layout {
+        // A surface smaller than its margins (a tiny configured size) gets
+        // empty boxes, never negative ones.
+        let panel = Rect {
+            x: MARGIN * s,
+            y: MARGIN * s,
+            width: (w - 2.0 * MARGIN * s).max(0.0),
+            height: (h - 2.0 * MARGIN * s).max(0.0),
+        };
+        let (x, width) = (panel.x + PAD * s, (panel.width - 2.0 * PAD * s).max(0.0));
+        let header = Rect {
+            x,
+            y: panel.y + PAD * s,
+            width,
+            height: HEADER * s,
+        };
+        let field = Rect {
+            x,
+            y: header.y + HEADER * s + 2.0 * GAP * s,
+            width,
+            height: FIELD * s,
+        };
+        let rows = rows_in_view(h / s);
+        let list = Rect {
+            x,
+            y: field.y + FIELD * s + GAP * s,
+            width,
+            height: rows as f32 * ROW * s,
+        };
+        let hints = Rect {
+            x,
+            y: panel.y + panel.height - PAD * s - HINTS * s,
+            width,
+            height: HINTS * s,
+        };
+        Layout {
+            panel,
+            header,
+            field,
+            list,
+            hints,
+            rows,
+        }
+    }
+
+    /// The rows above the first and from the last that a panel corner with
+    /// `radius` (and its antialiased edge) reaches into; every row between
+    /// is the same row of panel.
+    pub fn corner_rows(&self, radius: f32, s: f32, h: u32) -> (u32, u32) {
+        let corner = radius + REACH * s;
+        let top = ((self.panel.y + corner).ceil().max(0.0) as u32).min(h);
+        let bottom = ((self.panel.y + self.panel.height - corner).floor().max(0.0) as u32).min(h);
+        (top, bottom.max(top))
+    }
+
+    pub fn of_part(&self, part: Part) -> Rect {
+        match part {
+            Part::Header => self.header,
+            Part::Field => self.field,
+            Part::List => self.list,
+            Part::Hints => self.hints,
+        }
+    }
+}
+
+/// The empty panel of a frame `(w, h)` buffer pixels at scale `s`: its
+/// translucent fill and its edge.
+pub fn panel(p: &mut Canvas<'_>, m: &Model, s: f32, (w, h): (f32, f32)) {
+    let pal = &m.palette;
+    let radius = m.config.appearance.border_radius as f32 * s;
+    let l = Layout::of(s, (w, h));
+    panel_shape(
+        p,
+        l.panel,
+        radius,
+        with_alpha(pal.bg, PANEL_ALPHA),
+        (with_alpha(pal.border, PANEL_EDGE_ALPHA), s),
+    );
+}
+
+/// The panel's rounded box, filled and edged.
+pub(super) fn panel_shape(
+    p: &mut Canvas<'_>,
+    r: Rect,
+    radius: f32,
+    fill: Color,
+    edge: (Color, f32),
+) {
+    rounded(p, r, radius, fill, Some(edge));
+}
+
+/// What every part of a frame paints with: the scale, the appearance's
+/// font size and (scaled) corner radius, and the palette.
+struct Pen<'a> {
+    s: f32,
+    font: f32,
+    radius: f32,
+    pal: &'a Palette,
+}
+
+impl Pen<'_> {
+    /// `v` logical pixels, in buffer pixels.
+    fn px(&self, v: f32) -> f32 {
+        v * self.s
+    }
+
+    /// The appearance's text size less `less` logical pixels, in buffer
+    /// pixels, never below one: `font_size` is the user's and unchecked, and
+    /// a zero size panics the text stack.
+    fn size(&self, less: f32) -> f32 {
+        ((self.font - less) * self.s).max(1.0)
+    }
+
+    /// Plain text `less` logical pixels smaller than the appearance's size.
+    fn text(&self, less: f32) -> Style {
+        Style::plain(self.size(less))
+    }
+}
+
+/// Paints the frame `(w, h)` buffer pixels at scale `s`, as far as the
+/// canvas reaches: a canvas over a band of the frame repaints that band.
+/// Without `with_panel`, the canvas already holds the empty panel.
+pub fn frame(
+    p: &mut Canvas<'_>,
+    painter: &mut Painter,
+    m: &mut Model,
+    s: f32,
+    (w, h): (f32, f32),
+    with_panel: bool,
+) {
+    if with_panel {
+        panel(p, m, s, (w, h));
+    }
+    let l = Layout::of(s, (w, h));
+    let pen = Pen {
+        s,
+        font: m.config.appearance.font_size as f32,
+        radius: m.config.appearance.border_radius as f32 * s,
+        pal: &m.palette,
+    };
+    let reach = REACH * s;
+    if p.near(l.header, reach) {
+        header(p, painter, &pen, m, l.header);
+    }
+    if p.near(l.field, reach) {
+        field(p, painter, &pen, (&mut m.edit, &m.placeholder), l.field);
+    }
+    rows(p, painter, &pen, m, &l);
+    if p.near(l.hints, reach) {
+        let hints = Text::Kept(Public::shown(&m.hints));
+        let muted = pen.pal.text_secondary;
+        painter.text(p, hints, l.hints, pen.text(2.0), muted, Align::Center);
+    }
+}
+
+/// The tabs, right; the mode pill, left, in the room they leave.
+fn header(p: &mut Canvas<'_>, painter: &mut Painter, pen: &Pen<'_>, m: &Model, r: Rect) {
+    let tab_style = pen.text(3.0);
+    let mut tx = r.x + r.width;
+    for (i, ptype) in m.tab_order.iter().enumerate().rev() {
+        let label = labels::tab_label(i, &labels::meta(ptype, &m.descs));
+        let tw = painter.width(&label, tab_style) + pen.px(2.0 * TAB_PAD);
+        tx -= tw;
+        let tab = Rect {
+            x: tx,
+            y: r.y + pen.px(TAB_INSET),
+            width: tw,
+            height: pen.px(HEADER - 2.0 * TAB_INSET),
+        };
+        let on = m.filter.is_enabled(ptype.clone());
+        let badge = pen.pal.badge(&ptype.to_string());
+        let fill = if on {
+            with_alpha(badge, TAB_ON_ALPHA)
+        } else {
+            with_alpha(pen.pal.bg_secondary, TAB_OFF_ALPHA)
+        };
+        rounded(p, tab, pen.px(PILL_RADIUS), fill, None);
+        let c = if on { badge } else { pen.pal.text_secondary };
+        let label = Text::Kept(Public::shown(&label));
+        painter.text(p, label, tab, tab_style, c, Align::Center);
+        tx -= pen.px(TAB_GAP);
+    }
+    let mode_style = pen.text(2.0);
+    // A pixel of slack: shaped to its own width exactly, a line can round
+    // over and end in an ellipsis. At most the room the tabs leave, so a
+    // long submenu title ends in an ellipsis instead of running under them.
+    let mode_w = (painter.width(&m.mode, mode_style).ceil() + 1.0 + pen.px(2.0 * MODE_PAD))
+        .min((tx - r.x).max(0.0));
+    let pill = Rect {
+        width: mode_w,
+        height: pen.px(HEADER),
+        ..r
+    };
+    let accent = pen.pal.accent;
+    rounded(
+        p,
+        pill,
+        pen.px(PILL_RADIUS),
+        with_alpha(accent, MODE_ALPHA),
+        None,
+    );
+    let text = inset(pill, pen.px(MODE_PAD));
+    painter.text(
+        p,
+        Text::Once(&m.mode),
+        text,
+        mode_style,
+        accent,
+        Align::Left,
+    );
+}
+
+/// The search field, focused: its box, then owlkit's text field in it.
+fn field(
+    p: &mut Canvas<'_>,
+    painter: &mut Painter,
+    pen: &Pen<'_>,
+    (edit, placeholder): (&mut TextField, &str),
+    r: Rect,
+) {
+    let fill = with_alpha(pen.pal.bg_secondary, FIELD_ALPHA);
+    let edge = (pen.pal.accent, pen.px(FIELD_EDGE));
+    rounded(p, r, pen.radius - pen.px(INNER_ROUNDING), fill, Some(edge));
+    let text_r = Rect {
+        x: r.x + pen.px(FIELD_PAD),
+        width: r.width - pen.px(2.0 * FIELD_PAD),
+        ..r
+    };
+    // Focused from the first frame, never by a key, so no ring shows.
+    painter.mem.focus.set(FIELD_ID);
+    let mut ui = Ui::new(
+        p,
+        &mut painter.fonts,
+        &pen.pal.field,
+        pen.s,
+        &painter.input,
+        &mut painter.mem,
+    );
+    ui.text_field(FIELD_ID, text_r, edit, placeholder, pen.font);
+    ui.finish();
+}
+
+/// The rows in view, the selected one marked.
+fn rows(p: &mut Canvas<'_>, painter: &mut Painter, pen: &Pen<'_>, m: &Model, l: &Layout) {
+    let reach = REACH * pen.s;
+    for (i, item) in m.results.iter().enumerate().skip(m.top).take(l.rows) {
+        let r = Rect {
+            y: l.list.y + (i - m.top) as f32 * ROW * pen.s,
+            height: pen.px(ROW),
+            ..l.list
+        };
+        if !p.near(r, reach) {
+            continue;
+        }
+        let selected = i == m.selected;
+        if selected {
+            let fill = with_alpha(pen.pal.accent, SELECTED_ALPHA);
+            rounded(p, r, pen.radius - pen.px(INNER_ROUNDING), fill, None);
+        }
+        row(p, painter, pen, item, r, selected);
+    }
+}
+
+/// One result: its icon, its name over its description, its provider badge.
+fn row(
+    p: &mut Canvas<'_>,
+    painter: &mut Painter,
+    pen: &Pen<'_>,
+    item: &LaunchItem,
+    r: Rect,
+    selected: bool,
+) {
+    let pad = pen.px(ROW_PAD);
+    let icon = pen.px(ICON);
+    let ix = r.x + pad;
+    let icon_r = Rect {
+        x: ix,
+        y: r.y + (r.height - icon) / 2.0,
+        width: icon,
+        height: icon,
+    };
+    icon_of(p, painter, pen, item, icon_r);
+
+    let provider = item.provider.to_string();
+    let badge_style = Style {
+        size: pen.size(4.0),
+        weight: 600,
+        spacing: pen.px(0.5),
+    };
+    let badge_text = provider.to_uppercase();
+    let bw = painter.width(&badge_text, badge_style) + pen.px(2.0 * BADGE_PAD);
+    let badge_r = Rect {
+        x: r.x + r.width - pad - bw,
+        y: r.y + (r.height - pen.px(BADGE_HEIGHT)) / 2.0,
+        width: bw,
+        height: pen.px(BADGE_HEIGHT),
+    };
+    let bc = pen.pal.badge(&provider);
+    rounded(
+        p,
+        badge_r,
+        pen.px(PILL_RADIUS),
+        with_alpha(bc, BADGE_ALPHA),
+        None,
+    );
+    let badge = Text::Kept(Public::shown(&badge_text));
+    painter.text(p, badge, badge_r, badge_style, bc, Align::Center);
+
+    let tx = ix + icon + pad;
+    let tw = (badge_r.x - pad - tx).max(1.0);
+    // On the selected row's faint accent fill, the theme's text: the
+    // colour owlkit holds to contrast on every ground.
+    let (name_c, desc_c) = if selected {
+        (pen.pal.text, pen.pal.text)
+    } else {
+        (pen.pal.text, pen.pal.text_secondary)
+    };
+    let name_style = Style {
+        size: pen.size(0.0),
+        weight: 500,
+        spacing: 0.0,
+    };
+    let name = Text::Kept(Public::shown(&item.name));
+    let Some(desc) = &item.description else {
+        let line = Rect {
+            x: tx,
+            width: tw,
+            ..r
+        };
+        painter.text(p, name, line, name_style, name_c, Align::Left);
+        return;
+    };
+    let name_h = pen.size(0.0) * ROW_LINE;
+    let desc_style = pen.text(2.0);
+    let desc_h = pen.size(2.0) * ROW_LINE;
+    let top = r.y + (r.height - name_h - desc_h) / 2.0;
+    let line = |y, height| Rect {
+        x: tx,
+        y,
+        width: tw,
+        height,
+    };
+    painter.text(p, name, line(top, name_h), name_style, name_c, Align::Left);
+    let desc = Text::Kept(Public::shown(desc));
+    let desc_r = line(top + name_h, desc_h);
+    painter.text(p, desc, desc_r, desc_style, desc_c, Align::Left);
+}
+
+/// The row's icon, as the GTK row picks it: `text:` and emoji as text, a
+/// path as a file, a name from the icon theme, else the provider's default.
+fn icon_of(p: &mut Canvas<'_>, painter: &mut Painter, pen: &Pen<'_>, item: &LaunchItem, r: Rect) {
+    let name = match item.icon.as_deref().map(icon::kind) {
+        Some(IconKind::Text(t)) => {
+            let glyph = Style::plain(pen.px(GLYPH_ICON));
+            painter.text(
+                p,
+                Text::Kept(Public::shown(t)),
+                r,
+                glyph,
+                pen.pal.text,
+                Align::Center,
+            );
+            return;
+        }
+        // The GTK client's bundled icons are GResources, not files.
+        Some(IconKind::Resource(_)) | None => icon::default_for(&item.provider),
+        Some(IconKind::Path(t) | IconKind::Name(t)) => t,
+    };
+    let px = r.width.round() as u32;
+    let Some(pixmap) = painter.icons.get(name, px) else {
+        return;
+    };
+    p.pixmap.draw_pixmap(
+        r.x as i32 - p.x,
+        r.y as i32 - p.y,
+        pixmap.as_ref(),
+        &PixmapPaint {
+            quality: FilterQuality::Bilinear,
+            ..PixmapPaint::default()
+        },
+        Transform::identity(),
+        None,
+    );
+}
+
+fn with_alpha(c: Color, a: f32) -> Color {
+    let mut c = c;
+    c.apply_opacity(a);
+    c
+}
+
+fn inset(r: Rect, dx: f32) -> Rect {
+    Rect {
+        x: r.x + dx,
+        width: (r.width - 2.0 * dx).max(1.0),
+        ..r
+    }
+}
+
+/// Fills `r` with corners of radius `rad`, and strokes its edge if asked.
+fn rounded(p: &mut Canvas<'_>, r: Rect, rad: f32, c: Color, edge: Option<(Color, f32)>) {
+    // `clamp` panics when its upper bound is below the lower one.
+    let rad = rad.clamp(0.0, (r.width.min(r.height) / 2.0).max(0.0));
+    // The path in frame coordinates, moved into the window by the
+    // transform: built in the window's own numbers, its curves would round
+    // differently in a band than in the whole frame, and a repainted band
+    // would not meet the pixels around it.
+    let (x0, y0) = (r.x, r.y);
+    let (x1, y1) = (x0 + r.width, y0 + r.height);
+    let window = Transform::from_translate(-p.x as f32, -p.y as f32);
+    // A quarter circle as one cubic: the control points sit this far along.
+    let k = rad * 0.552_284_8;
+    let mut b = PathBuilder::new();
+    b.move_to(x0 + rad, y0);
+    b.line_to(x1 - rad, y0);
+    b.cubic_to(x1 - rad + k, y0, x1, y0 + rad - k, x1, y0 + rad);
+    b.line_to(x1, y1 - rad);
+    b.cubic_to(x1, y1 - rad + k, x1 - rad + k, y1, x1 - rad, y1);
+    b.line_to(x0 + rad, y1);
+    b.cubic_to(x0 + rad - k, y1, x0, y1 - rad + k, x0, y1 - rad);
+    b.line_to(x0, y0 + rad);
+    b.cubic_to(x0, y0 + rad - k, x0 + rad - k, y0, x0 + rad, y0);
+    b.close();
+    let Some(path) = b.finish() else {
+        return;
+    };
+    let mut paint = Paint {
+        anti_alias: true,
+        ..Paint::default()
+    };
+    paint.set_color(c);
+    p.pixmap
+        .fill_path(&path, &paint, FillRule::Winding, window, None);
+    if let Some((ec, width)) = edge {
+        paint.set_color(ec);
+        let stroke = Stroke {
+            width,
+            ..Stroke::default()
+        };
+        p.pixmap.stroke_path(&path, &paint, &stroke, window, None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use owlkit::tiny_skia::Pixmap;
+
+    #[test]
+    fn a_surface_smaller_than_its_margins_draws_nothing_and_does_not_panic() {
+        for (w, h) in [(1.0, 1.0), (20.0, 600.0), (600.0, 20.0)] {
+            let l = Layout::of(1.0, (w, h));
+            for r in [l.panel, l.header, l.field, l.list, l.hints] {
+                assert!(r.width >= 0.0 && r.height >= 0.0, "{w}x{h}: {r:?}");
+            }
+            let mut pixmap = Pixmap::new(w as u32, h as u32).unwrap();
+            let mut canvas = Canvas::over(pixmap.data_mut(), w as u32, h as u32, 0, 0).unwrap();
+            let c = Color::from_rgba8(1, 2, 3, 255);
+            panel_shape(&mut canvas, l.panel, 12.0, c, (c, 1.0));
+            // A box with a negative side, as a caller's arithmetic can make.
+            let r = Rect {
+                width: -5.0,
+                ..l.panel
+            };
+            rounded(&mut canvas, r, 12.0, c, None);
+        }
+    }
+
+    #[test]
+    fn a_tiny_font_size_draws_without_panicking() {
+        use crate::providers::{ItemActivation, ItemSource, ProviderType};
+        let item = LaunchItem {
+            id: "htop".into(),
+            name: "htop".into(),
+            description: Some("Process viewer".into()),
+            icon: None,
+            provider: ProviderType::Command,
+            command: "htop".into(),
+            terminal: false,
+            activation: ItemActivation::Launch,
+            tags: Vec::new(),
+            source: ItemSource::Core,
+        };
+        let icons = Icons::new(owlkit::icons::Dirs::from_env(), "Adwaita");
+        let mut painter = Painter::load(icons);
+        let (w, h) = (600, 440);
+        for font_size in 0..=5 {
+            let palette = Palette::of(&owlkit::Variant::apex(owlkit::Flavor::Neon));
+            let mut m = Model::sample(palette, "ht", vec![item.clone()]);
+            m.config.appearance.font_size = font_size;
+            let mut pixmap = Pixmap::new(w, h).unwrap();
+            let mut canvas = Canvas::over(pixmap.data_mut(), w, h, 0, 0).unwrap();
+            frame(
+                &mut canvas,
+                &mut painter,
+                &mut m,
+                1.0,
+                (w as f32, h as f32),
+                true,
+            );
+        }
+    }
+}

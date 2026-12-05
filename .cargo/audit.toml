@@ -22,6 +22,13 @@
 # time crate changes that file format and is its own change. Remove the
 # exception when chrono is replaced or the advisory is withdrawn.
 #
+# RUSTSEC-2026-0192 (ttf-parser, unmaintained) comes in with the owlkit
+# client (feature owlkit-ui): owlkit -> cosmic-text 0.19 -> fontdb 0.23 ->
+# ttf-parser 0.25. Not a vulnerability; no patched release. It is an entry of
+# the owl repos' shared list (owlkit's deny.toml). Remove it when
+# owlry takes an owlkit on cosmic-text's next release, whose fontdb 0.24 has
+# no ttf-parser.
+#
 # RUSTSEC-2026-0386 (tokio) is fixed by the lockfile update to tokio 1.53.3
 # and must not be listed here.
 [advisories]
@@ -30,4 +37,5 @@ ignore = [
     "RUSTSEC-2026-0371", # zbus_names: merged into zbus 6.0.0
     "RUSTSEC-2026-0372", # zvariant_derive: merged into zbus 6.0.0
     "RUSTSEC-2026-0543", # chrono: unmaintained, direct dep, no patched release
+    "RUSTSEC-2026-0192", # ttf-parser: unmaintained, via owlkit's cosmic-text
 ]

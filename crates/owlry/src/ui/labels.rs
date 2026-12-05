@@ -7,6 +7,19 @@ use crate::providers::ProviderType;
 use crate::ui::provider_meta::{self, ProviderMeta};
 use std::collections::HashMap;
 
+/// The hints line of a result's actions submenu.
+pub const ACTIONS_HINTS: &str = "Enter: execute  Esc/Backspace: back  ↑↓: navigate";
+
+/// The search placeholder of the actions submenu titled `title`.
+pub fn actions_placeholder(title: &str) -> String {
+    format!("Filter {title} actions...")
+}
+
+/// The "Open with…" picker's title, search placeholder and hints line.
+pub const OPEN_WITH_TITLE: &str = "Open with…";
+pub const OPEN_WITH_PLACEHOLDER: &str = "Filter applications...";
+pub const OPEN_WITH_HINTS: &str = "Enter: open once  Shift+Enter: set as default  Esc: back";
+
 /// Get the mode display name, resolving plugin names via IPC metadata.
 pub fn mode_name(filter: &ProviderFilter, descs: &HashMap<String, ProviderDesc>) -> String {
     let base = filter.mode_display_name();

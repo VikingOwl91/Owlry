@@ -588,6 +588,27 @@ fn launch_file_open(path: &str, config: &Config) -> std::io::Result<std::process
     }
 }
 
+/// What the "Open with…" picker for `path` offers: the file and its MIME
+/// type, and every installed application. None, after telling the user,
+/// when there is no application to offer.
+pub fn open_with_choices(
+    path: &str,
+    backend: &RefCell<SearchBackend>,
+    config: &Config,
+) -> Option<(OpenWithContext, Vec<LaunchItem>)> {
+    let mime = xdg_mime_query(&["query", "filetype", path]).unwrap_or_default();
+    let apps = fetch_applications(backend, config);
+    if apps.is_empty() {
+        crate::notify::notify("Open with", "No applications available to open this file");
+        return None;
+    }
+    let ctx = OpenWithContext {
+        path: path.to_owned(),
+        mime,
+    };
+    Some((ctx, apps))
+}
+
 /// Fetch the full installed-application list (Application provider only).
 pub fn fetch_applications(backend: &RefCell<SearchBackend>, config: &Config) -> Vec<LaunchItem> {
     let mut filter = ProviderFilter::all();

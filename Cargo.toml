@@ -18,6 +18,14 @@ codegen-units = 1
 panic = "abort"
 opt-level = "z"
 
+# The owlkit client (feature owlkit-ui) paints on the CPU, and tiny-skia needs
+# inlining: at "z" a keystroke costs about 16 times the instructions. With LTO
+# a per-crate opt-level does not apply, so its builds take this profile:
+# cargo build --profile release-owlkit --features owlkit-ui
+[profile.release-owlkit]
+inherits = "release"
+opt-level = 3
+
 [profile.dev]
 opt-level = 0
 debug = true

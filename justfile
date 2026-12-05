@@ -42,13 +42,15 @@ test:
     cargo test --locked --workspace --all-features
 
 # cargo check + strict clippy across the feature axes: nothing, the GTK
-# client alone, everything.
+# client alone, the owlkit client alone, everything.
 check:
     cargo check --locked --workspace --no-default-features
     cargo check --locked --workspace --no-default-features --features gtk-ui
+    cargo check --locked --workspace --no-default-features --features owlkit-ui
     cargo check --locked --workspace --all-features
     cargo clippy --locked --workspace --all-targets --no-default-features -- -D warnings
     cargo clippy --locked --workspace --all-targets --no-default-features --features gtk-ui -- -D warnings
+    cargo clippy --locked --workspace --all-targets --no-default-features --features owlkit-ui -- -D warnings
     cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
 fmt:
@@ -66,6 +68,12 @@ verify: fmt-check check test audit
 
 clean:
     cargo clean
+
+# === Docs ===
+
+# Draw docs/themes.png (not committed): the owlkit client in every theme owlkit ships.
+themes:
+    cargo test --features owlkit-ui --lib ui_owlkit::sheet -- --ignored
 
 # === Install (local dev) ===
 

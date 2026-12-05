@@ -33,15 +33,7 @@ impl MainWindow {
                 let filtered: Vec<LaunchItem> = state
                     .items
                     .iter()
-                    .filter(|item| {
-                        query.is_empty()
-                            || item.name.to_lowercase().contains(&query)
-                            || item
-                                .description
-                                .as_ref()
-                                .map(|d| d.to_lowercase().contains(&query))
-                                .unwrap_or(false)
-                    })
+                    .filter(|item| crate::ui::submenu::matches(item, &query))
                     .cloned()
                     .collect();
 
@@ -182,7 +174,6 @@ impl MainWindow {
                                 lazy.all_results = items;
                                 lazy.displayed_count = initial_count;
                                 lazy.query = query_for_highlight;
-                                #[cfg(feature = "bench-exit")]
                                 crate::bench::results_shown(&raw_text_at_dispatch);
                                 log::debug!(
                                     "search: paint {} rows +{:.1?} | total dispatch→paint +{:.1?}",

@@ -6,10 +6,18 @@
 # $OWLRY_SOCKET. Instruction counts, not wall-clock time: they stay stable
 # when a disk or the rest of the machine does not.
 #
-# The client must be built with `--features full,bench-exit`: it exits after
+# The client must be built with the `bench-exit` feature: it exits after
 # the frame $OWLRY_BENCH_EXIT names (see crates/owlry/src/bench.rs), so a
 # whole-process count covers exactly that span. Any client that honours the
 # same variable can be measured the same way.
+#
+# The owlkit client needs the release-owlkit profile (opt-level 3); at the
+# release profile's "z" it is the slow binary:
+#   cargo build --profile release-owlkit --features full,owlkit-ui,bench-exit
+#   -> target/release-owlkit/owlry (the default --client), with
+#      --env OWLRY_UI=owlkit
+# The GTK client as shipped:
+#   cargo build --release --features full,bench-exit -> target/release/owlry
 #
 # Metrics:
 #   first-frame  exec -> first painted frame (perf stat over the whole run)
@@ -26,9 +34,17 @@
 # keyboard. Nothing in it can reach the host session: a seal check runs
 # first and the run stops if `systemctl --user` can connect.
 #
-# Usage: scripts/bench-client --client target/release/owlry \
-#            --vkbd PATH/owlock-vkbd [--runs 10] [--out result.json]
+# Usage: scripts/bench-client --client target/release-owlkit/owlry \
+#            --env OWLRY_UI=owlkit --vkbd PATH/owlock-vkbd [--runs 10] \
+#            [--out result.json]
+#        scripts/bench-client --client ... --vkbd ... --pixel-check
 #        scripts/bench-client --selftest
+#
+# --pixel-check drives the client through PIXEL_STEPS twice, once as it
+# paints and once with OWLRY_BENCH_FULL_REPAINT set, and compares
+# screenshots after every step: a client that repaints only what changed
+# must paint what a full repaint paints. Exit 1 on any difference; with
+# --keep the shots stay in the rig directory.
 
 import argparse
 import hashlib
@@ -62,6 +78,69 @@ def summary(values):
             "min": min(values), "max": max(values), "values": values}
 
 
+# What --pixel-check does between shots: vkbd commands (type TEXT, key NAME,
+# down NAME, up NAME) or ("sleep", seconds).
+PIXEL_STEPS = [
+    ("type", "fir"), ("key", "Down"), ("key", "Down"), ("type", "e"),
+    ("key", "BackSpace"),
+    *[("key", "Down")] * 12,  # past the rows in view: the list scrolls
+    ("key", "Tab"), ("key", "Tab"), ("key", "Right"), ("type", "o"),
+    ("key", "Escape"), ("key", "Up"),
+    ("type", "x" * 90),  # wider than the field: it scrolls
+    ("key", "Home"), ("key", "End"),
+    # Held keys repeat; held long enough to stop at the text's ends, so
+    # both runs end in the same place whatever the repeat timing.
+    ("down", "Left"), ("sleep", 6.0), ("up", "Left"),
+    ("down", "Right"), ("sleep", 6.0), ("up", "Right"),
+]
+
+
+def ppm_pixels(data):
+    """The pixel bytes of a binary PPM (P6) as grim writes it."""
+    magic, size, maxval, pixels = data.split(b"\n", 3)
+    if magic != b"P6" or maxval != b"255":
+        raise RuntimeError("not an 8-bit P6 file")
+    w, h = map(int, size.split())
+    return (w, h), pixels
+
+
+def differing_pixels(a, b):
+    """How many pixels differ between two PPMs of the same size."""
+    (sa, pa), (sb, pb) = ppm_pixels(a), ppm_pixels(b)
+    if sa != sb:
+        raise RuntimeError(f"shots differ in size: {sa} vs {sb}")
+    return sum(pa[i:i + 3] != pb[i:i + 3] for i in range(0, len(pa), 3))
+
+
+def pixel_check(rig):
+    shots = {}
+    for mode, extra in (("parts", {}), ("full", {"OWLRY_BENCH_FULL_REPAINT": "1"})):
+        client = rig.spawn([rig.args.client], f"client-{mode}", {**rig.client_env, **extra})
+        time.sleep(rig.args.settle)
+        shots[mode] = []
+        for i, (cmd, arg) in enumerate(PIXEL_STEPS):
+            if cmd == "sleep":
+                time.sleep(arg)
+                continue
+            rig.vkbd_cmd(f"{cmd} {arg}")
+            if cmd == "down":  # still repeating: where it stops is timing
+                continue
+            time.sleep(1.0)
+            shot = rig.root / f"{mode}-{i:02}.ppm"
+            subprocess.run(["grim", "-t", "ppm", str(shot)], env=rig.env, check=True)
+            shots[mode].append((i, shot.read_bytes()))
+        client.terminate()
+        client.wait(10)
+    bad = 0
+    for (i, a), (_, b) in zip(shots["parts"], shots["full"]):
+        n = differing_pixels(a, b)
+        if n:
+            bad += 1
+            print(f"step {i} {PIXEL_STEPS[i]}: {n} pixels differ")
+    print(f"pixel check: {len(shots['parts']) - bad} of {len(shots['parts'])} shots match")
+    return bad == 0
+
+
 def selftest():
     sample = "# started on Thu Dec  4\n\n123456789,,instructions:u,4012,100.00,,\n"
     assert parse_perf(sample) == 123456789
@@ -71,6 +150,10 @@ def selftest():
     except RuntimeError:
         pass
     assert summary([3, 1, 2])["median"] == 2
+    shot = b"P6\n2 1\n255\n" + bytes([1, 2, 3, 4, 5, 6])
+    other = b"P6\n2 1\n255\n" + bytes([1, 2, 3, 4, 5, 7])
+    assert differing_pixels(shot, shot) == 0
+    assert differing_pixels(shot, other) == 1
     print("selftest ok")
 
 
@@ -168,10 +251,13 @@ class Rig:
         return p
 
     def type_key(self, char):
-        self.vkbd.stdin.write(f"type {char}\n".encode())
+        self.vkbd_cmd(f"type {char}")
+
+    def vkbd_cmd(self, line):
+        self.vkbd.stdin.write(f"{line}\n".encode())
         self.vkbd.stdin.flush()
         if self.vkbd.stdout.readline().decode().strip() != "ok":
-            raise RuntimeError(f"owlock-vkbd could not type {char!r}")
+            raise RuntimeError(f"owlock-vkbd could not do {line!r}")
 
     def __exit__(self, *_):
         for p in reversed(self.procs):
@@ -187,8 +273,16 @@ class Rig:
             self.mango.wait(10)
         if self.args.keep:
             print(f"rig kept: {self.root}", file=sys.stderr)
-        else:
+            return
+        # gvfsd-fuse, started on the rig's bus, lets go of its mount point
+        # ($XDG_RUNTIME_DIR/gvfs) a moment after the bus ends: until then the
+        # directory cannot go, so try again for a few seconds.
+        for _ in range(50):
             shutil.rmtree(self.root, ignore_errors=True)
+            if not self.root.exists():
+                return
+            time.sleep(0.1)
+        print(f"rig left behind: {self.root}", file=sys.stderr)
 
 
 def count_run(rig, exit_point):
@@ -314,7 +408,7 @@ def gsk_renderer(rig):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--client", default="target/release/owlry")
+    ap.add_argument("--client", default="target/release-owlkit/owlry")
     ap.add_argument("--daemon", help="daemon binary (default: --client)")
     ap.add_argument("--vkbd", help="owlock-vkbd binary (owlock's crates/owlock-vkbd)")
     ap.add_argument("--runs", type=int, default=10)
@@ -334,6 +428,9 @@ def main():
     ap.add_argument("--out")
     ap.add_argument("--keep", action="store_true", help="keep the rig directory")
     ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--pixel-check", action="store_true",
+                    help="compare the client's frames with forced full repaints "
+                         "(needs a bench-exit build)")
     ap.add_argument("--record", metavar="DIR",
                     help="instead of counting, write instruction-sampled perf profiles "
                          "of startup and of typing --text to DIR")
@@ -346,6 +443,10 @@ def main():
     args.daemon = str(Path(args.daemon or args.client).resolve())
     args.failure_log = str(Path(args.out or "bench").with_suffix(".typing-failure.log"))
 
+    if args.pixel_check:
+        with Rig(args) as rig:
+            ok = pixel_check(rig)
+        sys.exit(0 if ok else 1)
     if args.record:
         with Rig(args) as rig:
             record_runs(rig, Path(args.record).resolve())
