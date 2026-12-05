@@ -46,9 +46,11 @@ test:
 check:
     cargo check --locked --workspace --no-default-features
     cargo check --locked --workspace --no-default-features --features gtk-ui
+    cargo check --locked --workspace --no-default-features --features owlkit-ui
     cargo check --locked --workspace --all-features
     cargo clippy --locked --workspace --all-targets --no-default-features -- -D warnings
     cargo clippy --locked --workspace --all-targets --no-default-features --features gtk-ui -- -D warnings
+    cargo clippy --locked --workspace --all-targets --no-default-features --features owlkit-ui -- -D warnings
     cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
 fmt:
