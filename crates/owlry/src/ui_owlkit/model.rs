@@ -66,32 +66,46 @@ pub struct Submenu {
 /// parts that differ.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Look {
-    /// The mode's name and which tabs are on.
-    header: (String, Vec<bool>),
-    /// The field's text, its caret, its selection and its placeholder.
-    field: (String, usize, std::ops::Range<usize>, String),
-    /// The results' generation and the selected row.
-    list: (u64, usize),
+    header: HeaderLook,
+    field: FieldLook,
+    list: ListLook,
     hints: String,
+}
+
+/// The mode's name and which tabs are on.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct HeaderLook {
+    mode: String,
+    tabs_on: Vec<bool>,
+}
+
+/// The field's text, caret, selection and placeholder.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct FieldLook {
+    text: String,
+    caret: usize,
+    selection: std::ops::Range<usize>,
+    placeholder: String,
+}
+
+/// Which results ([`Model::show`] counts them) and which row is selected.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct ListLook {
+    generation: u64,
+    selected: usize,
 }
 
 impl Look {
     /// The parts of the frame that differ between `self` and `other`.
-    pub fn changed(&self, other: &Look) -> Vec<Part> {
-        let mut parts = Vec::new();
-        if self.header != other.header {
-            parts.push(Part::Header);
-        }
-        if self.field != other.field {
-            parts.push(Part::Field);
-        }
-        if self.list != other.list {
-            parts.push(Part::List);
-        }
-        if self.hints != other.hints {
-            parts.push(Part::Hints);
-        }
-        parts
+    pub fn changed<'a>(&'a self, other: &'a Look) -> impl Iterator<Item = Part> + 'a {
+        [
+            (self.header != other.header, Part::Header),
+            (self.field != other.field, Part::Field),
+            (self.list != other.list, Part::List),
+            (self.hints != other.hints, Part::Hints),
+        ]
+        .into_iter()
+        .filter_map(|(differs, part)| differs.then_some(part))
     }
 }
 
@@ -229,20 +243,24 @@ impl Model {
     /// What the frame shows, part by part, to find the parts that changed.
     pub fn look(&self) -> Look {
         Look {
-            header: (
-                self.mode.clone(),
-                self.tab_order
+            header: HeaderLook {
+                mode: self.mode.clone(),
+                tabs_on: self
+                    .tab_order
                     .iter()
                     .map(|p| self.filter.is_enabled(p.clone()))
                     .collect(),
-            ),
-            field: (
-                self.edit.text().to_owned(),
-                self.edit.caret(),
-                self.edit.selection(),
-                self.placeholder.clone(),
-            ),
-            list: (self.generation, self.selected),
+            },
+            field: FieldLook {
+                text: self.edit.text().to_owned(),
+                caret: self.edit.caret(),
+                selection: self.edit.selection(),
+                placeholder: self.placeholder.clone(),
+            },
+            list: ListLook {
+                generation: self.generation,
+                selected: self.selected,
+            },
             hints: self.hints.clone(),
         }
     }
@@ -455,5 +473,27 @@ impl Model {
         } else if self.selected >= self.top + rows {
             self.top = self.selected + 1 - rows;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_look_names_only_the_parts_that_changed() {
+        let a = Look::default();
+        assert_eq!(a.changed(&a).count(), 0);
+        let mut b = a.clone();
+        b.field.caret = 1;
+        b.list.selected = 2;
+        assert_eq!(b.changed(&a).collect::<Vec<_>>(), [Part::Field, Part::List]);
+        let mut c = a.clone();
+        c.header.tabs_on.push(true);
+        c.hints.push('x');
+        assert_eq!(
+            c.changed(&a).collect::<Vec<_>>(),
+            [Part::Header, Part::Hints]
+        );
     }
 }

@@ -295,7 +295,6 @@ impl App {
                 let corners = l.corner_rows(radius, s, h);
                 merge(
                     look.changed(&k.look)
-                        .into_iter()
                         .map(|part| whole_corners(band(l.of_part(part), reach, h), corners, h))
                         .collect(),
                 )
