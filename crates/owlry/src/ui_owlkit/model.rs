@@ -13,7 +13,7 @@ use crate::cli::CliArgs;
 use crate::config::Config;
 use crate::filter::ProviderFilter;
 use crate::ipc::ProviderDesc;
-use crate::launch::{self, HandlerResolution, OpenWithContext};
+use crate::launch::{self, DirectCommand, HandlerResolution, OpenWithContext};
 use crate::providers::{LaunchItem, ProviderType};
 use crate::ui::{actions, labels, submenu};
 
@@ -449,13 +449,7 @@ impl Model {
     /// activate handler.
     fn enter(&mut self, shift: bool) -> After {
         let close = After::Close(0);
-        if !self.dmenu
-            && !self.print
-            && self.submenu.is_none()
-            && !shift
-            && self.config.providers.commands
-            && let Some(command) = launch::direct_command(self.edit.text())
-        {
+        if let Some(command) = self.typed_command(shift) {
             launch::run_direct(&command, &self.config);
             return close;
         }
@@ -493,6 +487,25 @@ impl Model {
         } else {
             self.changed()
         }
+    }
+
+    /// The typed command Enter runs whole instead of a result, so `mpv
+    /// VIDEO` runs `mpv VIDEO` and not the bare `mpv` it matches. Not in
+    /// dmenu, `--print` or a submenu, and not on Shift+Enter over a file
+    /// row, which opens "Open with…" first, as in the GTK client.
+    fn typed_command(&self, shift: bool) -> Option<DirectCommand> {
+        if self.dmenu || self.print || self.submenu.is_some() || !self.config.providers.commands {
+            return None;
+        }
+        if shift
+            && self
+                .selected_item()
+                .and_then(launch::filesearch_open_path)
+                .is_some()
+        {
+            return None;
+        }
+        launch::direct_command(self.edit.text())
     }
 
     /// `--print`: writes `item`'s text and closes, or says why it has none
@@ -579,5 +592,13 @@ mod tests {
         m.key(Cmd::Right);
         assert!(m.submenu.is_none());
         assert_eq!(m.key(Cmd::Escape).0, After::Close(1));
+    }
+
+    #[test]
+    fn shift_enter_keeps_the_typed_command() {
+        let palette = Palette::of(&owlkit::Variant::apex(owlkit::Flavor::Neon));
+        let m = Model::sample(palette, "printf hello", Vec::new());
+        assert!(m.typed_command(false).is_some());
+        assert!(m.typed_command(true).is_some());
     }
 }
