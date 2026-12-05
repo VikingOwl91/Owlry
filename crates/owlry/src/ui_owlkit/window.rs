@@ -132,8 +132,8 @@ struct Kept {
     look: Look,
 }
 
-/// A finished daemon query: the field's text it was for, and its results.
-type Answer = Option<(String, Vec<LaunchItem>)>;
+/// A finished daemon query: the search's number, and its results.
+type Answer = Option<(u64, Vec<LaunchItem>)>;
 
 struct App {
     registry: RegistryState,
@@ -187,11 +187,11 @@ pub fn run(model: Model, painter: Painter) -> Result<i32, String> {
         calloop::futures::executor::<Answer>().map_err(|e| format!("executor: {e}"))?;
     handle
         .insert_source(executor, |answer, _, app: &mut App| {
-            if let Some((raw, items)) = answer
-                && app.model.results_for(&raw, items)
+            if let Some((n, items)) = answer
+                && app.model.results_for(n, items)
             {
                 #[cfg(feature = "bench-exit")]
-                crate::bench::results_shown(&raw);
+                crate::bench::results_shown(app.model.edit.text());
                 app.redraw();
             }
         })
@@ -417,7 +417,7 @@ impl App {
     }
 
     fn search(&mut self) {
-        let raw = self.model.edit.text().to_owned();
+        let n = self.model.next_search();
         let (query, tag) = self.model.parsed_query();
         let m = &self.model;
         let rx = m.backend.borrow().query_async(
@@ -429,7 +429,7 @@ impl App {
         );
         match rx {
             Some(rx) => {
-                let ask = async move { rx.await.ok().map(|r| (raw, r.items)) };
+                let ask = async move { rx.await.ok().map(|r| (n, r.items)) };
                 if let Err(e) = self.queries.schedule(ask) {
                     log::warn!("query not scheduled: {e}");
                 }
@@ -438,7 +438,7 @@ impl App {
             None => {
                 self.model.search_now();
                 #[cfg(feature = "bench-exit")]
-                crate::bench::results_shown(&raw);
+                crate::bench::results_shown(self.model.edit.text());
                 self.redraw();
             }
         }

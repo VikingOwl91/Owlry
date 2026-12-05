@@ -119,6 +119,9 @@ pub struct Model {
     pub results: Vec<LaunchItem>,
     /// Counts the times `results` was replaced ([`Model::show`]).
     generation: u64,
+    /// Counts the searches sent: an answer is shown only for the latest,
+    /// not for one the user typed or tabbed past.
+    search: u64,
     pub selected: usize,
     /// The first row in view.
     pub top: usize,
@@ -153,6 +156,7 @@ impl Model {
             clip: owlkit::clipboard::Request::default(),
             results: Vec::new(),
             generation: 0,
+            search: 0,
             selected: 0,
             top: 0,
             submenu: None,
@@ -176,10 +180,16 @@ impl Model {
         self.show(items);
     }
 
-    /// The results for `raw`, the field's text when the search went out.
-    /// Stale ones (the user typed on since) are dropped; true if shown.
-    pub fn results_for(&mut self, raw: &str, items: Vec<LaunchItem>) -> bool {
-        if self.submenu.is_some() || self.edit.text() != raw {
+    /// A search is going out: its number, for [`Model::results_for`].
+    pub fn next_search(&mut self) -> u64 {
+        self.search += 1;
+        self.search
+    }
+
+    /// The results of search `n`; dropped unless it is the latest search
+    /// and no submenu took the list. True if shown.
+    pub fn results_for(&mut self, n: u64, items: Vec<LaunchItem>) -> bool {
+        if self.submenu.is_some() || n != self.search {
             return false;
         }
         self.show(items);
