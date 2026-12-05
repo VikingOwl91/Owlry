@@ -14,10 +14,8 @@
 use std::process::Child;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use zbus::blocking::connection::Builder as ConnectionBuilder;
-use zbus::blocking::{Connection, Proxy};
 use zbus::names::BusName;
-use zbus::zvariant::{OwnedObjectPath, Value};
+use zbus::{Connection, OwnedObjectPath, Proxy, Variant};
 
 const SYSTEMD_NAME: &str = "org.freedesktop.systemd1";
 const MANAGER_PATH: &str = "/org/freedesktop/systemd1";
@@ -26,28 +24,35 @@ const SLICE: &str = "app-graphical.slice";
 const COLLECT_MODE: &str = "inactive-or-failed";
 
 /// `a{sv}` property vector for `StartTransientUnit`.
-type Props = Vec<(String, Value<'static>)>;
+type Props = Vec<(String, Variant<'static>)>;
 
 /// Cached session-bus connection. `Some` only when a session bus exists and
 /// the systemd user manager owns `org.freedesktop.systemd1` on it; `None`
 /// means direct-spawn fallback. Method calls are bounded to 2 s so a hung
 /// user manager cannot block the caller for the ~25 s bus default.
+///
+/// zbus has no blocking API (since 6.0): every call runs in `zbus::block_on`
+/// on the calling thread (the UI thread), and between calls zbus keeps the
+/// connection alive on a helper thread of its own.
 static CONNECTION: OnceLock<Option<Connection>> = OnceLock::new();
 
 fn connection() -> Option<&'static Connection> {
     CONNECTION
-        .get_or_init(|| {
-            let conn = ConnectionBuilder::session()
-                .ok()?
-                .method_timeout(std::time::Duration::from_secs(2))
-                .build()
-                .ok()?;
-            let dbus = zbus::blocking::fdo::DBusProxy::new(&conn).ok()?;
-            let name = BusName::try_from(SYSTEMD_NAME).ok()?;
-            dbus.get_name_owner(name).ok()?;
-            Some(conn)
-        })
+        .get_or_init(|| zbus::block_on(connect()))
         .as_ref()
+}
+
+/// A session-bus connection on which the systemd user manager is present.
+async fn connect() -> Option<Connection> {
+    let conn = zbus::connection::Builder::session()
+        .method_timeout(std::time::Duration::from_secs(2))
+        .build()
+        .await
+        .ok()?;
+    let dbus = zbus::fdo::DBusProxy::new(&conn).await.ok()?;
+    let name = BusName::try_from(SYSTEMD_NAME).ok()?;
+    dbus.get_name_owner(name).await.ok()?;
+    Some(conn)
 }
 
 /// Move `child` into its own transient scope `app-owlry-<appid>-<rand>.scope`
@@ -60,33 +65,41 @@ pub fn scope_child(child: &Child, appid: &str) {
     };
     let unit = unit_name(appid);
     let pid = child.id();
-    if start_transient_unit(conn, &unit, scope_props(pid, appid)).is_err()
-        && start_transient_unit(conn, &unit, minimal_props(pid)).is_err()
-    {
+    let moved = zbus::block_on(async {
+        start_transient_unit(conn, &unit, scope_props(pid, appid))
+            .await
+            .is_ok()
+            || start_transient_unit(conn, &unit, minimal_props(pid))
+                .await
+                .is_ok()
+    });
+    if !moved {
         log::debug!("scope: could not move pid {pid} into {unit}; leaving it in owlry's scope");
     }
 }
 
 /// `StartTransientUnit(unit, "fail", props, [])` on the user manager.
-fn start_transient_unit(conn: &Connection, unit: &str, props: Props) -> zbus::Result<()> {
-    let manager = Proxy::new(conn, SYSTEMD_NAME, MANAGER_PATH, MANAGER_IFACE)?;
-    let aux: Vec<(String, Vec<(String, Value<'static>)>)> = Vec::new();
-    let _: OwnedObjectPath = manager.call(
-        "StartTransientUnit",
-        &(unit.to_string(), "fail".to_string(), props, aux),
-    )?;
+async fn start_transient_unit(conn: &Connection, unit: &str, props: Props) -> zbus::Result<()> {
+    let manager = Proxy::new(conn, SYSTEMD_NAME, MANAGER_PATH, MANAGER_IFACE).await?;
+    let aux: Vec<(String, Vec<(String, Variant<'static>)>)> = Vec::new();
+    let _: OwnedObjectPath = manager
+        .call(
+            "StartTransientUnit",
+            &(unit.to_string(), "fail".to_string(), props, aux),
+        )
+        .await?;
     Ok(())
 }
 
 /// Full property set: PIDs, Slice, CollectMode, Description.
 fn scope_props(pid: u32, appid: &str) -> Props {
     vec![
-        ("PIDs".to_string(), Value::new(vec![pid])),
-        ("Slice".to_string(), Value::new(SLICE)),
-        ("CollectMode".to_string(), Value::new(COLLECT_MODE)),
+        ("PIDs".to_string(), Variant::new(vec![pid])),
+        ("Slice".to_string(), Variant::new(SLICE)),
+        ("CollectMode".to_string(), Variant::new(COLLECT_MODE)),
         (
             "Description".to_string(),
-            Value::new(format!("owlry: {appid}")),
+            Variant::new(format!("owlry: {appid}")),
         ),
     ]
 }
@@ -95,8 +108,8 @@ fn scope_props(pid: u32, appid: &str) -> Props {
 /// manager rejects them (e.g. no app-graphical.slice on ancient systemd).
 fn minimal_props(pid: u32) -> Props {
     vec![
-        ("PIDs".to_string(), Value::new(vec![pid])),
-        ("CollectMode".to_string(), Value::new(COLLECT_MODE)),
+        ("PIDs".to_string(), Variant::new(vec![pid])),
+        ("CollectMode".to_string(), Variant::new(COLLECT_MODE)),
     ]
 }
 
@@ -210,27 +223,27 @@ mod tests {
 
         let pids = props.iter().find(|(k, _)| k == "PIDs").expect("PIDs");
         match &pids.1 {
-            Value::Array(arr) => {
+            Variant::Array(arr) => {
                 assert_eq!(arr.len(), 1);
-                assert!(matches!(arr[0], Value::U32(p) if p == 4242));
+                assert!(matches!(arr[0], Variant::U32(p) if p == 4242));
             }
             other => panic!("PIDs should be au, got {other:?}"),
         }
 
         let slice = props.iter().find(|(k, _)| k == "Slice").expect("Slice");
-        assert!(matches!(&slice.1, Value::Str(s) if s == SLICE));
+        assert!(matches!(&slice.1, Variant::Str(s) if s == SLICE));
 
         let collect = props
             .iter()
             .find(|(k, _)| k == "CollectMode")
             .expect("CollectMode");
-        assert!(matches!(&collect.1, Value::Str(s) if s == COLLECT_MODE));
+        assert!(matches!(&collect.1, Variant::Str(s) if s == COLLECT_MODE));
 
         let desc = props
             .iter()
             .find(|(k, _)| k == "Description")
             .expect("Description");
-        assert!(matches!(&desc.1, Value::Str(s) if s == "owlry: foo.desktop"));
+        assert!(matches!(&desc.1, Variant::Str(s) if s == "owlry: foo.desktop"));
     }
 
     #[test]
@@ -240,7 +253,7 @@ mod tests {
         assert!(props.iter().any(|(k, _)| k == "PIDs"));
         assert!(props.iter().any(|(k, _)| k == "CollectMode"));
         match &props[0].1 {
-            Value::Array(arr) => assert!(matches!(arr[0], Value::U32(p) if p == 7)),
+            Variant::Array(arr) => assert!(matches!(arr[0], Variant::U32(p) if p == 7)),
             other => panic!("PIDs should be au, got {other:?}"),
         }
     }
@@ -260,7 +273,24 @@ mod tests {
             "scope_child blocked for {:?}",
             started.elapsed()
         );
+        // With a user manager (a developer's machine) the move is a queued
+        // job. Killed before it has landed, the child can leave its scope
+        // empty but never stopped, one per test run on a busy machine.
+        wait_for_own_scope(child.id(), std::time::Duration::from_millis(500));
         let _ = child.kill();
         let _ = child.wait();
+    }
+
+    /// Wait up to `limit` for `pid` to be in an `app-owlry-*` scope; without a
+    /// user manager that is the whole `limit`.
+    fn wait_for_own_scope(pid: u32, limit: std::time::Duration) {
+        let cgroup = format!("/proc/{pid}/cgroup");
+        let deadline = std::time::Instant::now() + limit;
+        while std::time::Instant::now() < deadline {
+            if std::fs::read_to_string(&cgroup).is_ok_and(|cg| cg.contains("/app-owlry-")) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 }
