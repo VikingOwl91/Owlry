@@ -70,6 +70,16 @@ const ROW_LINE: f32 = 1.5;
 const BADGE_HEIGHT: f32 = 20.0;
 const BADGE_PAD: f32 = 8.0;
 const BADGE_ALPHA: f32 = 0.2;
+/// A result's tag badges (`.owlry-tag-badge`): how many, their text's
+/// padding on each side and above and below, their rounding, their fill,
+/// the gap to the name and between two.
+const TAGS: usize = 3;
+const TAG_PAD: f32 = 6.0;
+const TAG_PAD_Y: f32 = 1.0;
+const TAG_RADIUS: f32 = 4.0;
+const TAG_ALPHA: f32 = 0.5;
+const TAG_GAP: f32 = 4.0;
+const NAME_TAG_GAP: f32 = 8.0;
 
 /// The fonts, the lines kept between frames, the icon theme, and what
 /// owlkit's text field keeps between frames (its focus).
@@ -100,9 +110,10 @@ impl Painter {
                 family: fonts.family,
                 glyphs: SwashCache::new(),
             },
-            // The rows in view, their descriptions and badges, the tabs:
-            // a few dozen lines a frame.
-            lines: Lines::default(),
+            // The rows in view, their descriptions, badges and tags, each
+            // drawn and measured, and the tabs: over a hundred lines a frame,
+            // more than a generation of `Lines::default` holds.
+            lines: Lines::with_capacity(2 * text::LINES),
             icons,
             tabs: Vec::new(),
             mem: Memory::default(),
@@ -476,7 +487,8 @@ fn rows(p: &mut Canvas<'_>, painter: &mut Painter, pen: &Pen<'_>, m: &Model, l: 
     }
 }
 
-/// One result: its icon, its name over its description, its provider badge.
+/// One result: its icon, its name (and its tags) over its description, its
+/// provider badge.
 fn row(
     p: &mut Canvas<'_>,
     painter: &mut Painter,
@@ -535,30 +547,99 @@ fn row(
         weight: 500,
         spacing: 0.0,
     };
-    let name = Text::Kept(Public::shown(&item.name));
-    let Some(desc) = &item.description else {
-        let line = Rect {
-            x: tx,
-            width: tw,
-            ..r
-        };
-        painter.text(p, name, line, name_style, name_c, Align::Left);
-        return;
-    };
-    let name_h = pen.size(0.0) * ROW_LINE;
-    let desc_style = pen.text(2.0);
-    let desc_h = pen.size(2.0) * ROW_LINE;
-    let top = r.y + (r.height - name_h - desc_h) / 2.0;
     let line = |y, height| Rect {
         x: tx,
         y,
         width: tw,
         height,
     };
-    painter.text(p, name, line(top, name_h), name_style, name_c, Align::Left);
-    let desc = Text::Kept(Public::shown(desc));
-    let desc_r = line(top + name_h, desc_h);
-    painter.text(p, desc, desc_r, desc_style, desc_c, Align::Left);
+    let name_r = match &item.description {
+        None => line(r.y, r.height),
+        Some(desc) => {
+            let name_h = pen.size(0.0) * ROW_LINE;
+            let desc_h = pen.size(2.0) * ROW_LINE;
+            let top = r.y + (r.height - name_h - desc_h) / 2.0;
+            let desc = Text::Kept(Public::shown(desc));
+            let desc_r = line(top + name_h, desc_h);
+            painter.text(p, desc, desc_r, pen.text(2.0), desc_c, Align::Left);
+            line(top, name_h)
+        }
+    };
+    let name_r = tags(
+        p,
+        painter,
+        pen,
+        item,
+        name_r,
+        (&item.name, name_style),
+        selected,
+    );
+    let name = Text::Kept(Public::shown(&item.name));
+    painter.text(p, name, name_r, name_style, name_c, Align::Left);
+}
+
+/// Up to [`TAGS`] of the item's tags, as badges after its name on the line
+/// `r`, the last ones left out until the name keeps half the line or all it
+/// needs. Returns the room left for the name.
+fn tags(
+    p: &mut Canvas<'_>,
+    painter: &mut Painter,
+    pen: &Pen<'_>,
+    item: &LaunchItem,
+    r: Rect,
+    (name, name_style): (&str, Style),
+    selected: bool,
+) -> Rect {
+    let style = Style {
+        size: pen.size(4.0),
+        weight: 500,
+        spacing: 0.0,
+    };
+    let shown = &item.tags[..item.tags.len().min(TAGS)];
+    let widths: Vec<f32> = shown
+        .iter()
+        .map(|t| painter.width(t, style) + pen.px(2.0 * TAG_PAD))
+        .collect();
+    // A pixel of slack, as for the mode pill: a line shaped to its own width
+    // can round over and end in an ellipsis.
+    let name_w = painter.width(name, name_style).ceil() + 1.0;
+    let gaps = (pen.px(NAME_TAG_GAP), pen.px(TAG_GAP));
+    let kept = badges_kept(&widths, name_w, r.width, gaps);
+    if kept == 0 {
+        return r;
+    }
+    let name_r = Rect {
+        width: name_w.min(r.width - badges_width(&widths[..kept], gaps)),
+        ..r
+    };
+    let height = style.size * LINE + pen.px(2.0 * TAG_PAD_Y);
+    let mut x = name_r.x + name_r.width + pen.px(NAME_TAG_GAP);
+    let fill = with_alpha(pen.pal.border, TAG_ALPHA);
+    // On the selected row, the theme's text, as the name there.
+    let c = if selected {
+        pen.pal.text
+    } else {
+        pen.pal.text_secondary
+    };
+    for (tag, &width) in shown.iter().zip(&widths).take(kept) {
+        let badge = Rect {
+            x,
+            y: r.y + (r.height - height) / 2.0,
+            width,
+            height,
+        };
+        rounded(p, badge, pen.px(TAG_RADIUS), fill, None);
+        painter.text(
+            p,
+            Text::Kept(Public::shown(tag)),
+            badge,
+            style,
+            c,
+            Align::Center,
+        );
+        x += width + pen.px(TAG_GAP);
+    }
+    name_r
 }
 
 /// The row's icon, as the GTK row picks it: `text:` and emoji as text, a
@@ -597,6 +678,26 @@ fn icon_of(p: &mut Canvas<'_>, painter: &mut Painter, pen: &Pen<'_>, item: &Laun
         Transform::identity(),
         None,
     );
+}
+
+/// How many of the badges `widths` wide fit after a name `name_w` wide on
+/// a line `line_w` wide, with `gaps` (after the name, between two badges):
+/// the last ones are left out until the name keeps half the line or all it
+/// needs.
+fn badges_kept(widths: &[f32], name_w: f32, line_w: f32, gaps: (f32, f32)) -> usize {
+    let wanted = name_w.min(line_w / 2.0);
+    (1..=widths.len())
+        .rev()
+        .find(|&n| line_w - badges_width(&widths[..n], gaps) >= wanted)
+        .unwrap_or(0)
+}
+
+/// How wide the badges `widths` set after a name, gaps included.
+fn badges_width(widths: &[f32], (after_name, between): (f32, f32)) -> f32 {
+    if widths.is_empty() {
+        return 0.0;
+    }
+    after_name + between * (widths.len() - 1) as f32 + widths.iter().sum::<f32>()
 }
 
 fn with_alpha(c: Color, a: f32) -> Color {
@@ -693,6 +794,23 @@ mod tests {
         assert_eq!(l.row_at((l.list.x - 1.0, l.list.y), s), None, "beside it");
         let last = l.list.y + l.list.height - 1.0;
         assert_eq!(l.row_at((x, last), s), Some(l.rows - 1));
+    }
+
+    #[test]
+    fn tags_give_way_to_the_name() {
+        let gaps = (8.0, 4.0);
+        let widths = [50.0, 60.0, 40.0];
+        // 8 + 50 + 4 + 60 + 4 + 40 = 166 after the name.
+        assert_eq!(badges_width(&widths, gaps), 166.0);
+        assert_eq!(badges_width(&[], gaps), 0.0);
+        // Room for the name and every tag.
+        assert_eq!(badges_kept(&widths, 100.0, 300.0, gaps), 3);
+        // A long name keeps half the line: 300 - 166 < 150, 300 - 122 >= 150.
+        assert_eq!(badges_kept(&widths, 500.0, 300.0, gaps), 2);
+        // A short name on a narrow line: it needs 60 of 120.
+        assert_eq!(badges_kept(&widths, 60.0, 120.0, gaps), 1);
+        assert_eq!(badges_kept(&widths, 60.0, 100.0, gaps), 0);
+        assert_eq!(badges_kept(&[], 60.0, 300.0, gaps), 0);
     }
 
     #[test]
