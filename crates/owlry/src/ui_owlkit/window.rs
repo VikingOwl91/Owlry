@@ -36,7 +36,7 @@ use wayland_client::{Connection, QueueHandle};
 use super::draw::{self, Painter};
 use super::model::{After, Cmd, Look, Model};
 use crate::providers::LaunchItem;
-use owlkit::kit::{Chord, Key, Mods, Press};
+use owlkit::kit::{Key, Mods, Press};
 
 use owlkit::clipboard::{self, Board, ClipboardHandler};
 
@@ -519,18 +519,13 @@ fn merge(mut bands: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
 /// as in the GTK client; with them it moves the field's caret.
 fn cmd_of(e: KeyEvent, mods: &Modifiers) -> Option<Cmd> {
     let (ctrl, shift) = (mods.ctrl, mods.shift);
-    let chord = Chord {
-        ctrl,
-        alt: mods.alt,
-        logo: mods.logo,
-    };
-    match Key::of(e.keysym.raw(), e.raw_code, e.utf8.as_deref(), chord) {
+    match owlkit::wl::key(&e, mods) {
         // The list's keys, not the field's.
         None | Some(Key::Up | Key::Down | Key::Enter | Key::Escape) => {}
         Some(Key::Right) if !(ctrl || shift) => {}
         Some(key) => {
             return Some(Cmd::Edit(Press {
-                mods: Mods { ctrl, shift },
+                mods: Mods::from(mods),
                 ..Press::from(key)
             }));
         }
