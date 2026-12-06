@@ -64,30 +64,8 @@ impl MainWindow {
             mode_label.set_label(&labels::mode_name(&filter.borrow(), &descs));
 
             if let Some(ref prefix) = parsed.prefix {
-                let prefix_name = match prefix {
-                    ProviderType::Application => "applications",
-                    ProviderType::Command => "commands",
-                    ProviderType::Dmenu => "options",
-                    ProviderType::Plugin(type_id) => match type_id.as_str() {
-                        "bookmarks" => "bookmarks",
-                        "calc" => "calculator",
-                        "clipboard" => "clipboard",
-                        "emoji" => "emoji",
-                        "rofimoji" => "emoji and kaomoji",
-                        "filesearch" => "files",
-                        "media" => "media",
-                        "pomodoro" => "pomodoro",
-                        "scripts" => "scripts",
-                        "ssh" => "SSH hosts",
-                        "power" | "system" => "power actions",
-                        "uuctl" => "uuctl units",
-                        "weather" => "weather",
-                        "websearch" => "web",
-                        _ => "plugins",
-                    },
-                };
                 search_entry_for_change
-                    .set_placeholder_text(Some(&format!("Search {}...", prefix_name)));
+                    .set_placeholder_text(Some(&labels::prefix_placeholder(prefix, &descs)));
             }
 
             // Cancel any pending debounced search

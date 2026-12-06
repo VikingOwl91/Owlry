@@ -42,6 +42,12 @@ pub fn meta(provider: &ProviderType, descs: &HashMap<String, ProviderDesc>) -> P
     provider_meta::resolve(provider, desc)
 }
 
+/// The search placeholder while a typed prefix (`:ssh`, `=`, …) narrows the
+/// search to `prefix`.
+pub fn prefix_placeholder(prefix: &ProviderType, descs: &HashMap<String, ProviderDesc>) -> String {
+    format!("Search {}...", meta(prefix, descs).search_noun)
+}
+
 pub fn placeholder(filter: &ProviderFilter, descs: &HashMap<String, ProviderDesc>) -> String {
     let active: Vec<String> = filter
         .enabled_providers()
@@ -97,5 +103,44 @@ pub fn tab_label(idx: usize, meta: &ProviderMeta) -> String {
         format!("{}{}", meta.tab_label, superscript)
     } else {
         meta.tab_label.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefix_placeholder_prefers_the_daemons_noun() {
+        let mut descs = HashMap::new();
+        assert_eq!(
+            prefix_placeholder(&ProviderType::Plugin("ssh".into()), &descs),
+            "Search SSH hosts..."
+        );
+        // An unknown plugin falls back to its id.
+        assert_eq!(
+            prefix_placeholder(&ProviderType::Plugin("notes".into()), &descs),
+            "Search notes..."
+        );
+
+        descs.insert(
+            "notes".to_string(),
+            ProviderDesc {
+                id: "notes".to_string(),
+                name: "Notes".to_string(),
+                prefix: Some(":notes".to_string()),
+                icon: "notes".to_string(),
+                position: "normal".to_string(),
+                tab_label: None,
+                search_noun: Some("my notes".to_string()),
+                kind: "static".to_string(),
+                item_count: None,
+                backing_program: None,
+            },
+        );
+        assert_eq!(
+            prefix_placeholder(&ProviderType::Plugin("notes".into()), &descs),
+            "Search my notes..."
+        );
     }
 }
