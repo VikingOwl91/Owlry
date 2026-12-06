@@ -77,6 +77,8 @@ pub struct Painter {
     pub fonts: Fonts,
     pub lines: Lines,
     pub icons: Icons,
+    /// Where the tabs were painted last, in the tab order, for clicks.
+    pub tabs: Vec<Rect>,
     /// The field is focused for good; the keys reach it through the model,
     /// never through a frame's input, which stays empty.
     mem: Memory,
@@ -102,6 +104,7 @@ impl Painter {
             // a few dozen lines a frame.
             lines: Lines::default(),
             icons,
+            tabs: Vec::new(),
             mem: Memory::default(),
             input: Input::default(),
         }
@@ -235,6 +238,15 @@ impl Layout {
         (top, bottom.max(top))
     }
 
+    /// The row in view at the buffer point `(x, y)`, counted from the top
+    /// of the view, at scale `s`.
+    pub fn row_at(&self, (x, y): (f32, f32), s: f32) -> Option<usize> {
+        if !self.list.contains(x, y) {
+            return None;
+        }
+        Some(((y - self.list.y) / (ROW * s)) as usize).filter(|&row| row < self.rows)
+    }
+
     pub fn of_part(&self, part: Part) -> Rect {
         match part {
             Part::Header => self.header,
@@ -338,6 +350,7 @@ pub fn frame(
 /// The tabs, right; the mode pill, left, in the room they leave.
 fn header(p: &mut Canvas<'_>, painter: &mut Painter, pen: &Pen<'_>, m: &Model, r: Rect) {
     let tab_style = pen.text(3.0);
+    let mut tabs = Vec::with_capacity(m.tab_order.len());
     let mut tx = r.x + r.width;
     for (i, ptype) in m.tab_order.iter().enumerate().rev() {
         let label = labels::tab_label(i, &labels::meta(ptype, &m.descs));
@@ -360,8 +373,11 @@ fn header(p: &mut Canvas<'_>, painter: &mut Painter, pen: &Pen<'_>, m: &Model, r
         let c = if on { badge } else { pen.pal.text_secondary };
         let label = Text::Kept(Public::shown(&label));
         painter.text(p, label, tab, tab_style, c, Align::Center);
+        tabs.push(tab);
         tx -= pen.px(TAB_GAP);
     }
+    tabs.reverse();
+    painter.tabs = tabs;
     let mode_style = pen.text(2.0);
     // A pixel of slack: shaped to its own width exactly, a line can round
     // over and end in an ellipsis. At most the room the tabs leave, so a
@@ -422,7 +438,8 @@ fn field(
     ui.finish();
 }
 
-/// The rows in view, the selected one marked.
+/// The rows in view, the selected one and the one under the pointer
+/// marked.
 fn rows(p: &mut Canvas<'_>, painter: &mut Painter, pen: &Pen<'_>, m: &Model, l: &Layout) {
     let reach = REACH * pen.s;
     for (i, item) in m.results.iter().enumerate().skip(m.top).take(l.rows) {
@@ -435,8 +452,14 @@ fn rows(p: &mut Canvas<'_>, painter: &mut Painter, pen: &Pen<'_>, m: &Model, l: 
             continue;
         }
         let selected = i == m.selected;
-        if selected {
-            let fill = with_alpha(pen.pal.accent, SELECTED_ALPHA);
+        let fill = if selected {
+            Some(with_alpha(pen.pal.accent, SELECTED_ALPHA))
+        } else if m.hovered == Some(i - m.top) {
+            Some(pen.pal.bg_secondary)
+        } else {
+            None
+        };
+        if let Some(fill) = fill {
             rounded(p, r, pen.radius - pen.px(INNER_ROUNDING), fill, None);
         }
         row(p, painter, pen, item, r, selected);
@@ -646,6 +669,19 @@ mod tests {
             };
             rounded(&mut canvas, r, 12.0, c, None);
         }
+    }
+
+    #[test]
+    fn a_point_finds_its_row_in_view() {
+        let (s, size) = (1.5, (900.0, 975.0));
+        let l = Layout::of(s, size);
+        let x = l.list.x + 10.0;
+        assert_eq!(l.row_at((x, l.list.y), s), Some(0));
+        assert_eq!(l.row_at((x, l.list.y + 2.5 * ROW * s), s), Some(2));
+        assert_eq!(l.row_at((x, l.list.y - 1.0), s), None, "above the list");
+        assert_eq!(l.row_at((l.list.x - 1.0, l.list.y), s), None, "beside it");
+        let last = l.list.y + l.list.height - 1.0;
+        assert_eq!(l.row_at((x, last), s), Some(l.rows - 1));
     }
 
     #[test]

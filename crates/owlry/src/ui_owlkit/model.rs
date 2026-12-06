@@ -89,11 +89,14 @@ struct FieldLook {
     placeholder: String,
 }
 
-/// Which results ([`Model::show`] counts them) and which row is selected.
+/// Which results ([`Model::show`] counts them), which row is selected,
+/// the first row in view and the row under the pointer.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct ListLook {
     generation: u64,
     selected: usize,
+    top: usize,
+    hovered: Option<usize>,
 }
 
 impl Look {
@@ -138,6 +141,11 @@ pub struct Model {
     pub selected: usize,
     /// The first row in view.
     pub top: usize,
+    /// The selected row the view last scrolled to: it follows the selection
+    /// only when the selection moves, so the wheel can take it out of view.
+    revealed: Option<usize>,
+    /// The row under the pointer, counted from the top of the view.
+    pub hovered: Option<usize>,
     pub submenu: Option<Submenu>,
     pub dmenu: bool,
     /// `--print`: picking a result writes its text to stdout and exits.
@@ -197,6 +205,8 @@ impl Model {
             search: 0,
             selected: 0,
             top: 0,
+            revealed: None,
+            hovered: None,
             submenu: None,
             dmenu,
             print: args.print,
@@ -285,6 +295,8 @@ impl Model {
             list: ListLook {
                 generation: self.generation,
                 selected: self.selected,
+                top: self.top,
+                hovered: self.hovered,
             },
             hints: self.hints.clone(),
         }
@@ -460,6 +472,39 @@ impl Model {
         self.activate(shift)
     }
 
+    /// A click or a tap on the row `row` rows below the top of the view:
+    /// as in the GTK client's list, one click takes it.
+    pub fn click(&mut self, row: usize) -> After {
+        let i = self.top + row;
+        if i >= self.results.len() {
+            return After::Same;
+        }
+        self.selected = i;
+        self.activate(false)
+    }
+
+    /// The pointer is over the row `row` rows below the top of the view, or
+    /// over none.
+    pub fn point_at(&mut self, row: Option<usize>) -> After {
+        if self.hovered == row {
+            return After::Same;
+        }
+        self.hovered = row;
+        After::Redraw
+    }
+
+    /// The wheel or a drag moved the view `rows` rows (down is positive),
+    /// with `in_view` rows in view. The selection stays where it is.
+    pub fn scroll(&mut self, rows: isize, in_view: usize) -> After {
+        let last = self.results.len().saturating_sub(in_view.max(1));
+        let top = self.top.saturating_add_signed(rows).min(last);
+        if top == self.top {
+            return After::Same;
+        }
+        self.top = top;
+        After::Redraw
+    }
+
     /// The selected row taken, as the GTK client's activate handler.
     fn activate(&mut self, shift: bool) -> After {
         let close = After::Close(0);
@@ -553,14 +598,20 @@ impl Model {
         self.hints = labels::hints(&self.config.providers);
     }
 
-    /// Keeps the selected row among the `rows` in view.
+    /// Brings the selected row among the `rows` in view when it moved since
+    /// the view last followed it (as owlkit's lists do), and keeps the view
+    /// from running past the last row.
     pub fn keep_selected_in_view(&mut self, rows: usize) {
         let rows = rows.max(1);
-        if self.selected < self.top {
-            self.top = self.selected;
-        } else if self.selected >= self.top + rows {
-            self.top = self.selected + 1 - rows;
+        if self.revealed != Some(self.selected) {
+            if self.selected < self.top {
+                self.top = self.selected;
+            } else if self.selected >= self.top + rows {
+                self.top = self.selected + 1 - rows;
+            }
+            self.revealed = Some(self.selected);
         }
+        self.top = self.top.min(self.results.len().saturating_sub(rows));
     }
 }
 
@@ -613,6 +664,50 @@ mod tests {
         m.key(Cmd::Right);
         assert!(m.submenu.is_none());
         assert_eq!(m.key(Cmd::Escape).0, After::Close(1));
+    }
+
+    #[test]
+    fn the_wheel_scrolls_the_view_and_leaves_the_selection() {
+        use crate::providers::{ItemActivation, ItemSource, ProviderType};
+        let items = (0..10)
+            .map(|i| LaunchItem {
+                id: format!("{i}"),
+                name: format!("item {i}"),
+                description: None,
+                icon: None,
+                provider: ProviderType::Dmenu,
+                command: String::new(),
+                terminal: false,
+                activation: ItemActivation::Launch,
+                tags: Vec::new(),
+                source: ItemSource::Core,
+            })
+            .collect();
+        let palette = Palette::of(&owlkit::Variant::apex(owlkit::Flavor::Neon));
+        let mut m = Model::sample(palette, "", items);
+        m.keep_selected_in_view(4);
+        assert_eq!(m.scroll(3, 4), After::Redraw);
+        m.keep_selected_in_view(4);
+        assert_eq!(
+            (m.top, m.selected),
+            (3, 0),
+            "the selection stays out of view"
+        );
+        assert_eq!(m.scroll(100, 4), After::Redraw);
+        assert_eq!(m.top, 6, "no further than the last row");
+        assert_eq!(m.scroll(1, 4), After::Same);
+        m.key(Cmd::Down);
+        m.keep_selected_in_view(4);
+        assert_eq!((m.top, m.selected), (1, 1), "a key brings it back");
+        assert_eq!(m.point_at(Some(2)), After::Redraw);
+        assert_eq!(m.point_at(Some(2)), After::Same);
+
+        // A click takes the row under it, scrolled: in print mode, by
+        // printing it (a dmenu row's text is its name).
+        m.print = true;
+        assert_eq!(m.click(9), After::Same, "past the last row");
+        assert_eq!(m.click(2), After::Close(0));
+        assert_eq!(m.selected, 3);
     }
 
     #[test]
