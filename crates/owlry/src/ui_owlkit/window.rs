@@ -123,7 +123,8 @@ struct Kept {
 }
 
 /// A finished daemon query: the search's number, and its results.
-type Answer = Option<(u64, Vec<LaunchItem>)>;
+/// A search's number, its query and its results.
+type Answer = Option<(u64, String, Vec<LaunchItem>)>;
 
 struct App {
     registry: RegistryState,
@@ -177,8 +178,8 @@ pub fn run(model: Model, painter: Painter) -> Result<i32, String> {
         calloop::futures::executor::<Answer>().map_err(|e| format!("executor: {e}"))?;
     handle
         .insert_source(executor, |answer, _, app: &mut App| {
-            if let Some((n, items)) = answer
-                && app.model.results_for(n, items)
+            if let Some((n, query, items)) = answer
+                && app.model.results_for(n, query, items)
             {
                 crate::bench::results_shown(app.model.edit.text());
                 app.redraw();
@@ -442,7 +443,7 @@ impl App {
         );
         match rx {
             Some(rx) => {
-                let ask = async move { rx.await.ok().map(|r| (n, r.items)) };
+                let ask = async move { rx.await.ok().map(|r| (n, query, r.items)) };
                 if let Err(e) = self.queries.schedule(ask) {
                     log::warn!("query not scheduled: {e}");
                 }

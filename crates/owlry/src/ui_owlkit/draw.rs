@@ -10,12 +10,14 @@ use owlkit::icons::Icons;
 use owlkit::kit::{self, Fonts, Input, Memory, TextField, Ui};
 use owlkit::text::{self, Align, Line, Lines, Public, Style, Text};
 use owlkit::tiny_skia::{
-    Color, FillRule, FilterQuality, Paint, Path, PathBuilder, PixmapPaint, Stroke, Transform,
+    self, Color, FillRule, FilterQuality, Mask, Paint, Path, PathBuilder, PixmapPaint, Stroke,
+    Transform,
 };
 
 use super::model::{Model, Part};
 use super::palette::Palette;
 use crate::providers::LaunchItem;
+use crate::ui::highlight::should_highlight;
 use crate::ui::icon::{self, IconKind};
 use crate::ui::labels;
 
@@ -64,6 +66,10 @@ const FIELD_PAD: f32 = 16.0;
 /// row's line box, taller than [`LINE`]).
 const ROW_PAD: f32 = 12.0;
 const SELECTED_ALPHA: f32 = 0.18;
+/// A row that answers the query directly (`.owlry-result-highlight`): its
+/// fill, and the accent edge on its left.
+const ANSWER_ALPHA: f32 = 0.08;
+const ANSWER_EDGE: f32 = 3.0;
 const GLYPH_ICON: f32 = 24.0;
 const ROW_LINE: f32 = 1.5;
 /// A row's provider badge: height, text padding on each side, fill.
@@ -422,7 +428,7 @@ fn field(
     ui.finish();
 }
 
-/// The rows in view, the selected one marked.
+/// The rows in view, the selected one and the direct answers marked.
 fn rows(p: &mut Canvas<'_>, painter: &mut Painter, pen: &Pen<'_>, m: &Model, l: &Layout) {
     let reach = REACH * pen.s;
     for (i, item) in m.results.iter().enumerate().skip(m.top).take(l.rows) {
@@ -435,9 +441,19 @@ fn rows(p: &mut Canvas<'_>, painter: &mut Painter, pen: &Pen<'_>, m: &Model, l: 
             continue;
         }
         let selected = i == m.selected;
-        if selected {
-            let fill = with_alpha(pen.pal.accent, SELECTED_ALPHA);
-            rounded(p, r, pen.radius - pen.px(INNER_ROUNDING), fill, None);
+        let answer = should_highlight(item, &m.answered);
+        let rad = pen.radius - pen.px(INNER_ROUNDING);
+        // The selected row's fill over an answer's, as GTK's `:selected`.
+        let fill = match (selected, answer) {
+            (true, _) => Some(SELECTED_ALPHA),
+            (false, true) => Some(ANSWER_ALPHA),
+            (false, false) => None,
+        };
+        if let Some(alpha) = fill {
+            rounded(p, r, rad, with_alpha(pen.pal.accent, alpha), None);
+        }
+        if answer {
+            left_edge(p, r, rad, pen.px(ANSWER_EDGE), pen.pal.accent);
         }
         row(p, painter, pen, item, r, selected);
     }
@@ -600,6 +616,32 @@ fn rounded(p: &mut Canvas<'_>, r: Rect, rad: f32, c: Color, edge: Option<(Color,
         };
         p.pixmap.stroke_path(&path, &paint, &stroke, window, None);
     }
+}
+
+/// The left `width` of `r` rounded by `rad`, in `c`: an edge that follows
+/// the corners, as a CSS `border-left` on a rounded box does.
+fn left_edge(p: &mut Canvas<'_>, r: Rect, rad: f32, width: f32, c: Color) {
+    let window = window_of(p);
+    let (Some(path), Some(strip), Some(mut mask)) = (
+        rounded_path(r, rad),
+        tiny_skia::Rect::from_xywh(r.x, r.y, width, r.height),
+        Mask::new(p.pixmap.width(), p.pixmap.height()),
+    ) else {
+        return;
+    };
+    mask.fill_path(
+        &PathBuilder::from_rect(strip),
+        FillRule::Winding,
+        true,
+        window,
+    );
+    let mut paint = Paint {
+        anti_alias: true,
+        ..Paint::default()
+    };
+    paint.set_color(c);
+    p.pixmap
+        .fill_path(&path, &paint, FillRule::Winding, window, Some(&mask));
 }
 
 /// Moves frame coordinates into the canvas's window. Paths are built in
