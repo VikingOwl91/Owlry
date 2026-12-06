@@ -10,8 +10,10 @@ use crate::filter::ProviderFilter;
 use crate::ipc::{ProviderDesc, ResultItem};
 use crate::providers::{DmenuProvider, Provider};
 use crate::providers::{ItemActivation, LaunchItem, ProviderManager, ProviderType};
+use futures_channel::oneshot;
 use log::{info, warn};
-use std::sync::{Arc, Mutex};
+use std::cell::OnceCell;
+use std::sync::{Arc, Mutex, mpsc};
 
 /// Parameters needed to run a search query on a background thread.
 pub struct QueryParams {
@@ -37,58 +39,80 @@ pub struct QueryResult {
 /// Thread-safe handle to the daemon IPC connection.
 pub struct DaemonHandle {
     pub(crate) client: Arc<Mutex<CoreClient>>,
+    /// The query worker's inbox, started by the first query.
+    queries: OnceCell<mpsc::Sender<Pending>>,
 }
+
+/// A query waiting for the worker, and where its answer goes.
+type Pending = (QueryParams, oneshot::Sender<QueryResult>);
 
 impl DaemonHandle {
     pub fn new(client: CoreClient) -> Self {
         Self {
             client: Arc::new(Mutex::new(client)),
+            queries: OnceCell::new(),
         }
     }
 
-    /// Dispatch an IPC query on a background thread.
+    /// Hands an IPC query to the background worker.
     ///
     /// Returns a `futures_channel::oneshot::Receiver` that resolves with
-    /// the `QueryResult` once the background thread completes IPC. The
-    /// caller should `.await` it inside `glib::spawn_future_local` to
-    /// process results on the GTK main thread without `Send` constraints.
-    pub fn query_async(
-        &self,
-        params: QueryParams,
-    ) -> futures_channel::oneshot::Receiver<QueryResult> {
-        let (tx, rx) = futures_channel::oneshot::channel();
-        let client = Arc::clone(&self.client);
-        let query_for_result = params.query.clone();
-
-        std::thread::spawn(move || {
-            let items = match client.lock() {
-                Ok(mut c) => {
-                    let effective_query = if let Some(ref tag) = params.tag_filter {
-                        format!(":tag:{} {}", tag, params.query)
-                    } else {
-                        params.query
-                    };
-                    match c.query(&effective_query, params.modes, params.prefix) {
-                        Ok(items) => items.into_iter().map(result_to_launch_item).collect(),
-                        Err(e) => {
-                            warn!("IPC query failed: {}", e);
-                            Vec::new()
-                        }
-                    }
-                }
-                Err(e) => {
-                    warn!("Failed to lock daemon client: {}", e);
-                    Vec::new()
-                }
-            };
-
-            let _ = tx.send(QueryResult {
-                query: query_for_result,
-                items,
-            });
+    /// the `QueryResult` once the worker has asked the daemon. A query
+    /// overtaken by a newer one before the worker reached it is never
+    /// asked: its receiver resolves as cancelled, which both clients take
+    /// as "nothing to show".
+    pub fn query_async(&self, params: QueryParams) -> oneshot::Receiver<QueryResult> {
+        let (tx, rx) = oneshot::channel();
+        let inbox = self.queries.get_or_init(|| {
+            let (inbox, queue) = mpsc::channel();
+            let client = Arc::clone(&self.client);
+            std::thread::spawn(move || answer_queries(&client, &queue));
+            inbox
         });
-
+        // The worker only goes when the handle does, with this sender.
+        let _ = inbox.send((params, tx));
         rx
+    }
+}
+
+/// The query worker: asks the daemon for the newest query waiting, until
+/// the handle goes. Typing queues a query per pause; only the last one
+/// waiting still matters.
+fn answer_queries(client: &Mutex<CoreClient>, queue: &mpsc::Receiver<Pending>) {
+    while let Ok(first) = queue.recv() {
+        let (params, tx) = newest(first, queue);
+        let query = params.query.clone();
+        let items = ask(client, params);
+        let _ = tx.send(QueryResult { query, items });
+    }
+}
+
+/// `first`, or the last of what else is already waiting in `queue`; the
+/// ones passed over are dropped.
+fn newest<T>(first: T, queue: &mpsc::Receiver<T>) -> T {
+    queue.try_iter().last().unwrap_or(first)
+}
+
+/// One query's results from the daemon; none if it fails.
+fn ask(client: &Mutex<CoreClient>, params: QueryParams) -> Vec<LaunchItem> {
+    let mut c = match client.lock() {
+        Ok(c) => c,
+        Err(e) => {
+            warn!("Failed to lock daemon client: {}", e);
+            return Vec::new();
+        }
+    };
+    let effective_query = if let Some(ref tag) = params.tag_filter {
+        format!(":tag:{} {}", tag, params.query)
+    } else {
+        params.query
+    };
+    match c.query(&effective_query, params.modes, params.prefix) {
+        Ok(items) => items.into_iter().map(result_to_launch_item).collect(),
+        Err(e) => {
+            warn!("IPC query failed: {}", e);
+            Vec::new()
+        }
     }
 }
 
@@ -489,5 +513,22 @@ fn result_to_launch_item(item: ResultItem) -> LaunchItem {
         activation,
         tags: item.tags,
         source: item.source,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::newest;
+    use std::sync::mpsc;
+
+    #[test]
+    fn the_worker_asks_only_the_newest_waiting_query() {
+        let (tx, rx) = mpsc::channel();
+        assert_eq!(newest("f", &rx), "f", "nothing else waiting");
+        for q in ["fi", "fir", "fire"] {
+            tx.send(q).unwrap();
+        }
+        assert_eq!(newest("f", &rx), "fire");
+        assert!(rx.try_recv().is_err(), "the ones passed over are gone");
     }
 }
