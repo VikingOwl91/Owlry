@@ -451,14 +451,18 @@ impl Model {
         After::Redraw
     }
 
-    /// Enter on the selected row (or a typed command), as the GTK client's
-    /// activate handler.
+    /// Enter: a typed command, else the selected row.
     fn enter(&mut self, shift: bool) -> After {
-        let close = After::Close(0);
         if let Some(command) = self.typed_command(shift) {
             launch::run_direct(&command, &self.config);
-            return close;
+            return After::Close(0);
         }
+        self.activate(shift)
+    }
+
+    /// The selected row taken, as the GTK client's activate handler.
+    fn activate(&mut self, shift: bool) -> After {
+        let close = After::Close(0);
         let Some(item) = self.selected_item().cloned() else {
             return self.enter_on_nothing();
         };
