@@ -42,7 +42,7 @@ use wayland_client::protocol::{
 use wayland_client::{Connection, QueueHandle};
 
 use super::draw::{self, Painter};
-use super::model::{After, Cmd, Look, Model};
+use super::model::{After, Cmd, Look, Model, Part};
 use crate::providers::LaunchItem;
 use owlkit::kit::{Input, Key, Mods, Press};
 use owlkit::wl::{Gesture, Pointed};
@@ -327,9 +327,17 @@ impl App {
                 // edge comes out a shade off the one around it.
                 let radius = self.model.config.appearance.border_radius as f32 * s;
                 let corners = l.corner_rows(radius, s, h);
+                // A row's own fills and text stay inside it, and a band
+                // reaching into its neighbour would cut the neighbour's
+                // rounded fill: rows go without the reach.
+                let reach_of = |part| match part {
+                    Part::Row(_) => 0.0,
+                    _ => reach,
+                };
                 merge(
                     look.changed(&k.look)
-                        .map(|part| whole_corners(band(l.of_part(part), reach, h), corners, h))
+                        .filter_map(|part| Some((l.of_part(part)?, reach_of(part))))
+                        .map(|(r, reach)| whole_corners(band(r, reach, h), corners, h))
                         .collect(),
                 )
             }

@@ -247,13 +247,23 @@ impl Layout {
         Some(((y - self.list.y) / (ROW * s)) as usize).filter(|&row| row < self.rows)
     }
 
-    pub fn of_part(&self, part: Part) -> Rect {
-        match part {
+    /// Where `part` is; none for a row past the ones in view.
+    pub fn of_part(&self, part: Part) -> Option<Rect> {
+        Some(match part {
             Part::Header => self.header,
             Part::Field => self.field,
             Part::List => self.list,
+            Part::Row(i) if i < self.rows => {
+                let height = self.list.height / self.rows as f32;
+                Rect {
+                    y: self.list.y + i as f32 * height,
+                    height,
+                    ..self.list
+                }
+            }
+            Part::Row(_) => return None,
             Part::Hints => self.hints,
-        }
+        })
     }
 }
 

@@ -101,15 +101,44 @@ struct ListLook {
 
 impl Look {
     /// The parts of the frame that differ between `self` and `other`.
-    pub fn changed<'a>(&'a self, other: &'a Look) -> impl Iterator<Item = Part> + 'a {
+    pub fn changed(&self, other: &Look) -> impl Iterator<Item = Part> {
         [
             (self.header != other.header, Part::Header),
             (self.field != other.field, Part::Field),
-            (self.list != other.list, Part::List),
             (self.hints != other.hints, Part::Hints),
         ]
         .into_iter()
         .filter_map(|(differs, part)| differs.then_some(part))
+        .chain(self.list.changed(&other.list))
+    }
+}
+
+impl ListLook {
+    /// The list's parts that differ from `old`: with the same results at
+    /// the same place, only the rows the selection or the pointer left or
+    /// reached; otherwise the whole list.
+    fn changed(&self, old: &ListLook) -> Vec<Part> {
+        if self == old {
+            return Vec::new();
+        }
+        if (self.generation, self.top) != (old.generation, old.top) {
+            return vec![Part::List];
+        }
+        let mut rows = Vec::new();
+        if self.selected != old.selected {
+            let in_view = |i: usize| i.checked_sub(self.top);
+            rows.extend(
+                [old.selected, self.selected]
+                    .into_iter()
+                    .filter_map(in_view),
+            );
+        }
+        if self.hovered != old.hovered {
+            rows.extend([old.hovered, self.hovered].into_iter().flatten());
+        }
+        rows.sort_unstable();
+        rows.dedup();
+        rows.into_iter().map(Part::Row).collect()
     }
 }
 
@@ -119,6 +148,8 @@ pub enum Part {
     Header,
     Field,
     List,
+    /// One row of the list, counted from the top of the view.
+    Row(usize),
     Hints,
 }
 
@@ -626,7 +657,27 @@ mod tests {
         let mut b = a.clone();
         b.field.caret = 1;
         b.list.selected = 2;
-        assert_eq!(b.changed(&a).collect::<Vec<_>>(), [Part::Field, Part::List]);
+        assert_eq!(
+            b.changed(&a).collect::<Vec<_>>(),
+            [Part::Field, Part::Row(0), Part::Row(2)]
+        );
+        // New results, or the view scrolled: the whole list.
+        let mut d = b.clone();
+        d.list.generation += 1;
+        assert_eq!(d.changed(&b).collect::<Vec<_>>(), [Part::List]);
+        let mut e = b.clone();
+        e.list.top = 1;
+        e.list.hovered = Some(4);
+        assert_eq!(e.changed(&b).collect::<Vec<_>>(), [Part::List]);
+        // The pointer moved over the list: the rows it left and reached;
+        // a selection above the view has no row in it.
+        let mut f = e.clone();
+        f.list.hovered = Some(1);
+        f.list.selected = 0;
+        assert_eq!(
+            f.changed(&e).collect::<Vec<_>>(),
+            [Part::Row(1), Part::Row(4)]
+        );
         let mut c = a.clone();
         c.header.tabs_on.push(true);
         c.hints.push('x');
