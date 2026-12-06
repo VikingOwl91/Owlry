@@ -10,7 +10,7 @@ use owlkit::icons::Icons;
 use owlkit::kit::{self, Fonts, Input, Memory, TextField, Ui};
 use owlkit::text::{self, Align, Line, Lines, Public, Style, Text};
 use owlkit::tiny_skia::{
-    Color, FillRule, FilterQuality, Paint, PathBuilder, PixmapPaint, Stroke, Transform,
+    Color, FillRule, FilterQuality, Paint, Path, PathBuilder, PixmapPaint, Stroke, Transform,
 };
 
 use super::model::{Model, Part};
@@ -581,31 +581,10 @@ fn inset(r: Rect, dx: f32) -> Rect {
 
 /// Fills `r` with corners of radius `rad`, and strokes its edge if asked.
 fn rounded(p: &mut Canvas<'_>, r: Rect, rad: f32, c: Color, edge: Option<(Color, f32)>) {
-    // `clamp` panics when its upper bound is below the lower one.
-    let rad = rad.clamp(0.0, (r.width.min(r.height) / 2.0).max(0.0));
-    // The path in frame coordinates, moved into the window by the
-    // transform: built in the window's own numbers, its curves would round
-    // differently in a band than in the whole frame, and a repainted band
-    // would not meet the pixels around it.
-    let (x0, y0) = (r.x, r.y);
-    let (x1, y1) = (x0 + r.width, y0 + r.height);
-    let window = Transform::from_translate(-p.x as f32, -p.y as f32);
-    // A quarter circle as one cubic: the control points sit this far along.
-    let k = rad * 0.552_284_8;
-    let mut b = PathBuilder::new();
-    b.move_to(x0 + rad, y0);
-    b.line_to(x1 - rad, y0);
-    b.cubic_to(x1 - rad + k, y0, x1, y0 + rad - k, x1, y0 + rad);
-    b.line_to(x1, y1 - rad);
-    b.cubic_to(x1, y1 - rad + k, x1 - rad + k, y1, x1 - rad, y1);
-    b.line_to(x0 + rad, y1);
-    b.cubic_to(x0 + rad - k, y1, x0, y1 - rad + k, x0, y1 - rad);
-    b.line_to(x0, y0 + rad);
-    b.cubic_to(x0, y0 + rad - k, x0 + rad - k, y0, x0 + rad, y0);
-    b.close();
-    let Some(path) = b.finish() else {
+    let Some(path) = rounded_path(r, rad) else {
         return;
     };
+    let window = window_of(p);
     let mut paint = Paint {
         anti_alias: true,
         ..Paint::default()
@@ -621,6 +600,36 @@ fn rounded(p: &mut Canvas<'_>, r: Rect, rad: f32, c: Color, edge: Option<(Color,
         };
         p.pixmap.stroke_path(&path, &paint, &stroke, window, None);
     }
+}
+
+/// Moves frame coordinates into the canvas's window. Paths are built in
+/// frame coordinates: built in the window's own numbers, their curves would
+/// round differently in a band than in the whole frame, and a repainted
+/// band would not meet the pixels around it.
+fn window_of(p: &Canvas<'_>) -> Transform {
+    Transform::from_translate(-p.x as f32, -p.y as f32)
+}
+
+/// The outline of `r` with corners of radius `rad`, in frame coordinates.
+fn rounded_path(r: Rect, rad: f32) -> Option<Path> {
+    // `clamp` panics when its upper bound is below the lower one.
+    let rad = rad.clamp(0.0, (r.width.min(r.height) / 2.0).max(0.0));
+    let (x0, y0) = (r.x, r.y);
+    let (x1, y1) = (x0 + r.width, y0 + r.height);
+    // A quarter circle as one cubic: the control points sit this far along.
+    let k = rad * 0.552_284_8;
+    let mut b = PathBuilder::new();
+    b.move_to(x0 + rad, y0);
+    b.line_to(x1 - rad, y0);
+    b.cubic_to(x1 - rad + k, y0, x1, y0 + rad - k, x1, y0 + rad);
+    b.line_to(x1, y1 - rad);
+    b.cubic_to(x1, y1 - rad + k, x1 - rad + k, y1, x1 - rad, y1);
+    b.line_to(x0 + rad, y1);
+    b.cubic_to(x0 + rad - k, y1, x0, y1 - rad + k, x0, y1 - rad);
+    b.line_to(x0, y0 + rad);
+    b.cubic_to(x0, y0 + rad - k, x0 + rad - k, y0, x0 + rad, y0);
+    b.close();
+    b.finish()
 }
 
 #[cfg(test)]
