@@ -91,14 +91,6 @@ pub fn theme_file(name: &str) -> Option<PathBuf> {
 // Data files
 // =============================================================================
 
-/// User plugins directory: `$XDG_CONFIG_HOME/owlry/plugins/`
-///
-/// Plugins are stored in config because they contain user-installed code
-/// that the user explicitly chose to add (similar to themes).
-pub fn plugins_dir() -> Option<PathBuf> {
-    owlry_config_dir().map(|p| p.join("plugins"))
-}
-
 /// Frecency data file: `$XDG_DATA_HOME/owlry/frecency.json`
 pub fn frecency_file() -> Option<PathBuf> {
     owlry_data_dir().map(|p| p.join("frecency.json"))
