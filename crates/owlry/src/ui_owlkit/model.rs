@@ -164,6 +164,9 @@ pub struct Model {
     /// What the list shows: the last search's results, or the submenu's
     /// rows that match the field.
     pub results: Vec<LaunchItem>,
+    /// The query `results` answer, for the rows that answer it directly
+    /// (`ui::highlight`); empty for a submenu's rows.
+    pub answered: String,
     /// Counts the times `results` was replaced ([`Model::show`]).
     generation: u64,
     /// Counts the searches sent: an answer is shown only for the latest,
@@ -209,7 +212,7 @@ impl Model {
         let args = CliArgs::parse_from(["owlry"]);
         let mut m = Model::with(&args, Config::default(), backend, palette);
         m.edit = TextField::new(query);
-        m.show(items);
+        m.show(items, query.to_owned());
         m
     }
 
@@ -232,6 +235,7 @@ impl Model {
             palette,
             edit: TextField::new(""),
             results: Vec::new(),
+            answered: String::new(),
             generation: 0,
             search: 0,
             selected: 0,
@@ -257,7 +261,7 @@ impl Model {
             .backend
             .get_mut()
             .search("", max, &self.filter, &self.config);
-        self.show(items);
+        self.show(items, String::new());
     }
 
     /// A search is going out: its number, for [`Model::results_for`].
@@ -268,11 +272,11 @@ impl Model {
 
     /// The results of search `n`; dropped unless it is the latest search
     /// and no submenu took the list. True if shown.
-    pub fn results_for(&mut self, n: u64, items: Vec<LaunchItem>) -> bool {
+    pub fn results_for(&mut self, n: u64, query: String, items: Vec<LaunchItem>) -> bool {
         if self.submenu.is_some() || n != self.search {
             return false;
         }
-        self.show(items);
+        self.show(items, query);
         true
     }
 
@@ -295,12 +299,13 @@ impl Model {
             &self.config,
             tag.as_deref(),
         );
-        self.show(items);
+        self.show(items, query);
     }
 
-    /// Puts `items` in the list, the first selected.
-    fn show(&mut self, items: Vec<LaunchItem>) {
+    /// Puts `items`, the answer to `query`, in the list, the first selected.
+    fn show(&mut self, items: Vec<LaunchItem>, query: String) {
         self.results = items;
+        self.answered = query;
         self.generation += 1;
         self.selected = 0;
         self.top = 0;
@@ -427,7 +432,7 @@ impl Model {
                 .filter(|i| submenu::matches(i, &q))
                 .cloned()
                 .collect();
-            self.show(items);
+            self.show(items, String::new());
             return After::Redraw;
         }
         self.parsed_query();
@@ -463,7 +468,7 @@ impl Model {
     ) {
         let saved_text = self.edit.text().to_owned();
         self.edit.set("");
-        self.show(items.clone());
+        self.show(items.clone(), String::new());
         self.mode = format!("← {title}");
         self.placeholder = placeholder;
         self.hints = hints.into();
