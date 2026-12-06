@@ -813,13 +813,8 @@ impl Server {
                     }
                 }
                 let (max, weight) = {
-                    let cfg = match config.read() {
-                        Ok(g) => g,
-                        Err(_) => {
-                            return Response::Error {
-                                message: "internal error: config lock poisoned".into(),
-                            };
-                        }
+                    let Ok(cfg) = config.read() else {
+                        return lock_poisoned("config");
                     };
                     (cfg.general.max_results, cfg.providers.frecency_weight)
                 };
@@ -830,21 +825,11 @@ impl Server {
                 // file, so the application-directory watcher never fires.
                 Self::refresh_stale_gates(pm);
 
-                let pm_guard = match pm.read() {
-                    Ok(g) => g,
-                    Err(_) => {
-                        return Response::Error {
-                            message: "internal error: provider lock poisoned".into(),
-                        };
-                    }
+                let Ok(pm_guard) = pm.read() else {
+                    return lock_poisoned("provider");
                 };
-                let frecency_guard = match frecency.read() {
-                    Ok(g) => g,
-                    Err(_) => {
-                        return Response::Error {
-                            message: "internal error: frecency lock poisoned".into(),
-                        };
-                    }
+                let Ok(frecency_guard) = frecency.read() else {
+                    return lock_poisoned("frecency");
                 };
                 let results = if recent_mode {
                     pm_guard.recent_items(&frecency_guard, max)
@@ -864,26 +849,16 @@ impl Server {
                 item_id,
                 provider: _,
             } => {
-                let mut frecency_guard = match frecency.write() {
-                    Ok(g) => g,
-                    Err(_) => {
-                        return Response::Error {
-                            message: "internal error: frecency lock poisoned".into(),
-                        };
-                    }
+                let Ok(mut frecency_guard) = frecency.write() else {
+                    return lock_poisoned("frecency");
                 };
                 frecency_guard.record_launch(item_id);
                 Response::Ack
             }
 
             Request::Providers => {
-                let pm_guard = match pm.read() {
-                    Ok(g) => g,
-                    Err(_) => {
-                        return Response::Error {
-                            message: "internal error: provider lock poisoned".into(),
-                        };
-                    }
+                let Ok(pm_guard) = pm.read() else {
+                    return lock_poisoned("provider");
                 };
                 let descs = pm_guard.available_providers();
                 Response::Providers {
@@ -892,13 +867,8 @@ impl Server {
             }
 
             Request::Refresh { provider } => {
-                let mut pm_guard = match pm.write() {
-                    Ok(g) => g,
-                    Err(_) => {
-                        return Response::Error {
-                            message: "internal error: provider lock poisoned".into(),
-                        };
-                    }
+                let Ok(mut pm_guard) = pm.write() else {
+                    return lock_poisoned("provider");
                 };
                 match provider {
                     Some(provider) => {
@@ -923,13 +893,8 @@ impl Server {
             }
 
             Request::Submenu { plugin_id, data } => {
-                let pm_guard = match pm.read() {
-                    Ok(g) => g,
-                    Err(_) => {
-                        return Response::Error {
-                            message: "internal error: provider lock poisoned".into(),
-                        };
-                    }
+                let Ok(pm_guard) = pm.read() else {
+                    return lock_poisoned("provider");
                 };
                 match pm_guard.query_submenu_actions(plugin_id, data, plugin_id) {
                     Some((_name, actions)) => Response::SubmenuItems {
@@ -945,13 +910,8 @@ impl Server {
             }
 
             Request::PluginAction { command } => {
-                let pm_guard = match pm.read() {
-                    Ok(g) => g,
-                    Err(_) => {
-                        return Response::Error {
-                            message: "internal error: provider lock poisoned".into(),
-                        };
-                    }
+                let Ok(pm_guard) = pm.read() else {
+                    return lock_poisoned("provider");
                 };
                 if pm_guard.execute_plugin_action(command) {
                     Response::Ack
@@ -972,6 +932,13 @@ impl Drop for Server {
         if self.socket_owned {
             let _ = crate::paths::remove_socket_if_owned(&self.socket_path, self.socket_identity);
         }
+    }
+}
+
+/// The error response for a request that found `lock` poisoned.
+fn lock_poisoned(lock: &str) -> Response {
+    Response::Error {
+        message: format!("internal error: {lock} lock poisoned"),
     }
 }
 
