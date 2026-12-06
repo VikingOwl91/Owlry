@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use log::warn;
-use mlua::{Function, Lua, Table, Value};
+use mlua::{FromLuaMulti, Function, Lua, Table, Value};
 
 use super::config::{
     KNOWN_SET_KEYS, KNOWN_THEME_KEYS, LuaConfig, LuaProviderSpec, is_valid_provider_id,
@@ -34,12 +34,12 @@ use crate::config::ProfileConfig;
 pub(crate) fn install(lua: &Lua, state: Arc<Mutex<LuaConfig>>) -> Result<(), LuaConfigError> {
     let owlry = lua.create_table()?;
 
-    register_set(lua, &owlry, Arc::clone(&state))?;
-    register_providers(lua, &owlry, Arc::clone(&state))?;
-    register_tabs(lua, &owlry, Arc::clone(&state))?;
-    register_provider(lua, &owlry, Arc::clone(&state))?;
-    register_theme(lua, &owlry, Arc::clone(&state))?;
-    register_profiles(lua, &owlry, Arc::clone(&state))?;
+    register(lua, &owlry, &state, "set", apply_set)?;
+    register(lua, &owlry, &state, "providers", apply_providers)?;
+    register(lua, &owlry, &state, "tabs", apply_tabs)?;
+    register(lua, &owlry, &state, "provider", apply_provider)?;
+    register(lua, &owlry, &state, "theme", apply_theme)?;
+    register(lua, &owlry, &state, "profiles", apply_profiles)?;
 
     // owlry.util.* host helpers — stateless, no LuaConfig access needed.
     owlry.set("util", super::util::build(lua)?)?;
@@ -54,55 +54,21 @@ pub(crate) fn install(lua: &Lua, state: Arc<Mutex<LuaConfig>>) -> Result<(), Lua
     Ok(())
 }
 
-fn register_set(
+/// Install `owlry.<name>` as a function that hands its argument to `apply`
+/// together with the shared config state.
+fn register<A: FromLuaMulti + 'static>(
     lua: &Lua,
     owlry: &Table,
-    state: Arc<Mutex<LuaConfig>>,
+    state: &Arc<Mutex<LuaConfig>>,
+    name: &str,
+    apply: fn(&mut LuaConfig, A) -> mlua::Result<()>,
 ) -> Result<(), LuaConfigError> {
-    let f = lua.create_function(move |_, t: Table| {
+    let state = Arc::clone(state);
+    let f = lua.create_function(move |_, arg: A| {
         let mut cfg = state.lock().expect("lua config state mutex poisoned");
-        apply_set(&mut cfg, t)
+        apply(&mut cfg, arg)
     })?;
-    owlry.set("set", f)?;
-    Ok(())
-}
-
-fn register_providers(
-    lua: &Lua,
-    owlry: &Table,
-    state: Arc<Mutex<LuaConfig>>,
-) -> Result<(), LuaConfigError> {
-    let f = lua.create_function(move |_, t: Table| {
-        let mut cfg = state.lock().expect("lua config state mutex poisoned");
-        apply_providers(&mut cfg, t)
-    })?;
-    owlry.set("providers", f)?;
-    Ok(())
-}
-
-fn register_tabs(
-    lua: &Lua,
-    owlry: &Table,
-    state: Arc<Mutex<LuaConfig>>,
-) -> Result<(), LuaConfigError> {
-    let f = lua.create_function(move |_, t: Table| {
-        let mut cfg = state.lock().expect("lua config state mutex poisoned");
-        apply_tabs(&mut cfg, t)
-    })?;
-    owlry.set("tabs", f)?;
-    Ok(())
-}
-
-fn register_provider(
-    lua: &Lua,
-    owlry: &Table,
-    state: Arc<Mutex<LuaConfig>>,
-) -> Result<(), LuaConfigError> {
-    let f = lua.create_function(move |_, t: Table| {
-        let mut cfg = state.lock().expect("lua config state mutex poisoned");
-        apply_provider(&mut cfg, t)
-    })?;
-    owlry.set("provider", f)?;
+    owlry.set(name, f)?;
     Ok(())
 }
 
@@ -260,32 +226,6 @@ fn apply_provider(cfg: &mut LuaConfig, t: Table) -> mlua::Result<()> {
         cfg.user_providers.push(spec);
     }
 
-    Ok(())
-}
-
-fn register_theme(
-    lua: &Lua,
-    owlry: &Table,
-    state: Arc<Mutex<LuaConfig>>,
-) -> Result<(), LuaConfigError> {
-    let f = lua.create_function(move |_, v: Value| {
-        let mut cfg = state.lock().expect("lua config state mutex poisoned");
-        apply_theme(&mut cfg, v)
-    })?;
-    owlry.set("theme", f)?;
-    Ok(())
-}
-
-fn register_profiles(
-    lua: &Lua,
-    owlry: &Table,
-    state: Arc<Mutex<LuaConfig>>,
-) -> Result<(), LuaConfigError> {
-    let f = lua.create_function(move |_, t: Table| {
-        let mut cfg = state.lock().expect("lua config state mutex poisoned");
-        apply_profiles(&mut cfg, t)
-    })?;
-    owlry.set("profiles", f)?;
     Ok(())
 }
 
