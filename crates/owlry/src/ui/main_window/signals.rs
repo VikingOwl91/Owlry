@@ -8,7 +8,15 @@ const SEARCH_DEBOUNCE_MS: u64 = 50;
 
 impl MainWindow {
     pub(super) fn setup_signals(&self) {
-        // Search input handling with prefix detection and debouncing
+        self.connect_search_changed();
+        self.connect_search_activate();
+        self.connect_filter_buttons();
+        self.setup_keyboard_navigation();
+        self.connect_row_activated();
+    }
+
+    /// Search input handling with prefix detection and debouncing.
+    fn connect_search_changed(&self) {
         let backend = self.backend.clone();
         let results_list = self.results_list.clone();
         let config = self.config.clone();
@@ -162,8 +170,10 @@ impl MainWindow {
 
             *debounce_source.borrow_mut() = Some(source_id);
         });
+    }
 
-        // Entry activate signal (Enter key in search entry)
+    /// Entry activate signal (Enter key in search entry).
+    fn connect_search_activate(&self) {
         let results_list_for_activate = self.results_list.clone();
         let current_results_for_activate = self.current_results.clone();
         let config_for_activate = self.config.clone();
@@ -245,8 +255,10 @@ impl MainWindow {
                 }
             }
         });
+    }
 
-        // Filter button signals
+    /// Filter button signals.
+    fn connect_filter_buttons(&self) {
         for (provider_type, button) in self.filter_buttons.borrow().iter() {
             let filter = self.filter.clone();
             let search_entry = self.search_entry.clone();
@@ -269,10 +281,10 @@ impl MainWindow {
                 search_entry.emit_by_name::<()>("changed", &[]);
             });
         }
+    }
 
-        self.setup_keyboard_navigation();
-
-        // Double-click to launch
+    /// Double-click to launch.
+    fn connect_row_activated(&self) {
         let current_results = self.current_results.clone();
         let config = self.config.clone();
         let backend = self.backend.clone();
