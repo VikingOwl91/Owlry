@@ -25,6 +25,7 @@ use smithay_client_toolkit::seat::keyboard::{
 };
 use smithay_client_toolkit::seat::pointer::cursor_shape::CursorShapeManager;
 use smithay_client_toolkit::seat::pointer::{PointerEvent, PointerEventKind, PointerHandler};
+use smithay_client_toolkit::seat::touch::TouchHandler;
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::wlr_layer::{
@@ -35,14 +36,16 @@ use smithay_client_toolkit::shm::slot::SlotPool;
 use smithay_client_toolkit::shm::{Shm, ShmHandler};
 use smithay_client_toolkit::{delegate_dispatch2, delegate_registry, registry_handlers};
 use wayland_client::globals::registry_queue_init;
-use wayland_client::protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface};
+use wayland_client::protocol::{
+    wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface, wl_touch,
+};
 use wayland_client::{Connection, QueueHandle};
 
 use super::draw::{self, Painter};
 use super::model::{After, Cmd, Look, Model};
 use crate::providers::LaunchItem;
 use owlkit::kit::{Input, Key, Mods, Press};
-use owlkit::wl::Pointed;
+use owlkit::wl::{Gesture, Pointed};
 
 use owlkit::clipboard::{self, Board, ClipboardHandler};
 
@@ -147,6 +150,9 @@ struct App {
     /// compositor offers one.
     pointers: Vec<Pointer>,
     cursor_shape: Option<CursorShapeManager>,
+    /// Each seat's touch, and the first finger's tap or drag.
+    touches: Vec<(wl_seat::WlSeat, wl_touch::WlTouch)>,
+    gesture: Gesture<()>,
     /// Where the pointer is, its clicks, and the scroll not yet a whole
     /// row, as `owlkit::wl` reads the pointer.
     input: Input,
@@ -245,6 +251,8 @@ pub fn run(model: Model, painter: Painter) -> Result<i32, String> {
         mods: Modifiers::default(),
         pointers: Vec::new(),
         cursor_shape,
+        touches: Vec::new(),
+        gesture: Gesture::default(),
         input: Input::default(),
         board,
         layer,
@@ -740,6 +748,13 @@ impl SeatHandler for App {
             }
             return;
         }
+        if capability == Capability::Touch && !self.touches.iter().any(|(s, _)| *s == seat) {
+            match self.seat_state.get_touch(qh, &seat) {
+                Ok(touch) => self.touches.push((seat, touch)),
+                Err(e) => log::warn!("no touch: {e}"),
+            }
+            return;
+        }
         if capability != Capability::Keyboard || self.keyboards.iter().any(|(s, _)| *s == seat) {
             return;
         }
@@ -779,6 +794,12 @@ impl SeatHandler for App {
                 shape.destroy();
             }
             gone.pointer.release();
+        }
+        if capability == Capability::Touch
+            && let Some(i) = self.touches.iter().position(|(s, _)| *s == seat)
+        {
+            self.gesture.cancel();
+            self.touches.swap_remove(i).1.release();
         }
     }
     fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
@@ -879,6 +900,78 @@ impl PointerHandler for App {
                 _ => {}
             }
         }
+    }
+}
+
+impl TouchHandler for App {
+    fn down(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_touch::WlTouch,
+        _: u32,
+        _: u32,
+        surface: wl_surface::WlSurface,
+        id: i32,
+        at: (f64, f64),
+    ) {
+        if &surface == self.layer.wl_surface() {
+            owlkit::wl::touch_down(&mut self.input, &mut self.gesture, id, (), at);
+        }
+    }
+    fn up(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_touch::WlTouch,
+        serial: u32,
+        _: u32,
+        id: i32,
+    ) {
+        let s = self.scale.factor();
+        if owlkit::wl::touch_up(&mut self.input, &mut self.gesture, id, serial, s)
+            == Pointed::Clicked
+        {
+            self.clicked();
+        }
+    }
+    fn motion(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_touch::WlTouch,
+        _: u32,
+        id: i32,
+        at: (f64, f64),
+    ) {
+        let s = self.scale.factor();
+        if owlkit::wl::touch_motion(&mut self.input, &mut self.gesture, id, at, s)
+            == Pointed::Scrolled
+        {
+            self.scrolled();
+        }
+    }
+    fn shape(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_touch::WlTouch,
+        _: i32,
+        _: f64,
+        _: f64,
+    ) {
+    }
+    fn orientation(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_touch::WlTouch,
+        _: i32,
+        _: f64,
+    ) {
+    }
+    fn cancel(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_touch::WlTouch) {
+        self.gesture.cancel();
     }
 }
 
