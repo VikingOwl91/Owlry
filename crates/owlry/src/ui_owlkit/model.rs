@@ -479,13 +479,12 @@ impl Model {
             return self.open_with(&path);
         }
         if let Some(request) = submenu::request_for_item(&item)
-            && let Some((title, actions)) = self.backend.get_mut().query_submenu_actions(
-                &request.provider_id,
-                &request.data,
-                &item.name,
-            )
+            && let Some(actions) = self
+                .backend
+                .get_mut()
+                .query_submenu_actions(&request.provider_id, &request.data)
         {
-            self.enter_actions(title, actions);
+            self.enter_actions(item.name, actions);
             return After::Redraw;
         }
         if launch::handle_item_action(&item, &self.config, &self.backend) {

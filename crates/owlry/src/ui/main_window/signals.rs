@@ -313,11 +313,10 @@ impl MainWindow {
                     let submenu_result = if let Some(request) = submenu::request_for_item(item) {
                         let display_name = item.name.clone();
                         drop(results);
-                        backend_for_activate.borrow_mut().query_submenu_actions(
-                            &request.provider_id,
-                            &request.data,
-                            &display_name,
-                        )
+                        backend_for_activate
+                            .borrow_mut()
+                            .query_submenu_actions(&request.provider_id, &request.data)
+                            .map(|actions| (display_name, actions))
                     } else {
                         None
                     };
@@ -447,11 +446,10 @@ impl MainWindow {
                 let submenu_result = if let Some(request) = submenu::request_for_item(item) {
                     let display_name = item.name.clone();
                     drop(results);
-                    backend.borrow_mut().query_submenu_actions(
-                        &request.provider_id,
-                        &request.data,
-                        &display_name,
-                    )
+                    backend
+                        .borrow_mut()
+                        .query_submenu_actions(&request.provider_id, &request.data)
+                        .map(|actions| (display_name, actions))
                 } else {
                     None
                 };
