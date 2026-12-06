@@ -112,9 +112,8 @@ impl MainWindow {
             .build();
         header_box.add_css_class("owlry-header");
 
-        // Mode indicator label
+        // Mode indicator label (text set below, once provider names are known)
         let mode_label = Label::builder()
-            .label(filter.borrow().mode_display_name())
             .halign(gtk4::Align::Start)
             .hexpand(false)
             .build();

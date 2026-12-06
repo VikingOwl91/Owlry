@@ -22,17 +22,17 @@ pub const OPEN_WITH_HINTS: &str = "Enter: open once  Shift+Enter: set as default
 
 /// Get the mode display name, resolving plugin names via IPC metadata.
 pub fn mode_name(filter: &ProviderFilter, descs: &HashMap<String, ProviderDesc>) -> String {
-    let base = filter.mode_display_name();
-    // "Plugin" is the generic fallback — resolve it to the actual name
-    if base == "Plugin" {
-        let enabled = filter.enabled_providers();
-        if enabled.len() == 1
-            && let ProviderType::Plugin(_) = &enabled[0]
-        {
-            return meta(&enabled[0], descs).tab_label;
-        }
+    if let Some(name) = filter.mode_display_name() {
+        return name.to_string();
     }
-    base.to_string()
+    // A plugin — resolve it to the actual name
+    let enabled = filter.enabled_providers();
+    if enabled.len() == 1
+        && let ProviderType::Plugin(_) = &enabled[0]
+    {
+        return meta(&enabled[0], descs).tab_label;
+    }
+    "Plugin".to_string()
 }
 
 /// Resolve display metadata for a provider, checking IPC data first.
