@@ -411,17 +411,15 @@ pub fn on_path(program: &str) -> bool {
     let Some(path) = std::env::var_os("PATH") else {
         return false;
     };
-    std::env::split_paths(&path).any(|dir| {
-        let candidate = dir.join(program);
-        candidate.is_file()
-            && candidate
-                .metadata()
-                .map(|metadata| {
-                    use std::os::unix::fs::PermissionsExt;
-                    metadata.permissions().mode() & 0o111 != 0
-                })
-                .unwrap_or(false)
-    })
+    std::env::split_paths(&path).any(|dir| is_executable_file(&dir.join(program)))
+}
+
+/// Whether `path` is a regular file (after symlinks) with an exec bit set.
+/// Directories carry exec bits too, so the file check is not optional.
+pub(crate) fn is_executable_file(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata()
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
 /// Trait for built-in providers that produce results per-keystroke.

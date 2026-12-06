@@ -1,7 +1,8 @@
-use super::{ItemActivation, ItemSource, LaunchItem, Provider, ProviderType};
+use super::{
+    ItemActivation, ItemSource, LaunchItem, Provider, ProviderType, is_executable_file, on_path,
+};
 use log::debug;
 use std::collections::HashSet;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 #[derive(Default)]
@@ -15,21 +16,13 @@ impl CommandProvider {
     }
 
     fn get_path_dirs() -> Vec<PathBuf> {
-        std::env::var("PATH")
+        std::env::var_os("PATH")
+            .map(|path| {
+                std::env::split_paths(&path)
+                    .filter(|p| p.exists())
+                    .collect()
+            })
             .unwrap_or_default()
-            .split(':')
-            .map(PathBuf::from)
-            .filter(|p| p.exists())
-            .collect()
-    }
-
-    fn is_executable(path: &std::path::Path) -> bool {
-        if let Ok(metadata) = path.metadata() {
-            let permissions = metadata.permissions();
-            permissions.mode() & 0o111 != 0
-        } else {
-            false
-        }
     }
 
     /// Validate an already-tokenized direct command. The launcher passes
@@ -46,15 +39,10 @@ impl CommandProvider {
     }
 
     fn is_executable_word(program: &str) -> bool {
-        let path = std::path::Path::new(program);
         if program.contains('/') {
-            return Self::is_executable(path);
+            return is_executable_file(std::path::Path::new(program));
         }
-
-        Self::get_path_dirs()
-            .iter()
-            .map(|dir| dir.join(program))
-            .any(|candidate| Self::is_executable(&candidate))
+        on_path(program)
     }
 }
 
@@ -85,7 +73,7 @@ impl Provider for CommandProvider {
                 let path = entry.path();
 
                 // Skip directories and non-executable files
-                if path.is_dir() || !Self::is_executable(&path) {
+                if !is_executable_file(&path) {
                     continue;
                 }
 
@@ -168,5 +156,33 @@ mod tests {
             "/bin/printf",
             "hello"
         ])));
+    }
+
+    #[test]
+    fn executable_means_a_file_with_an_exec_bit() {
+        use super::is_executable_file;
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let chmod = |path: &std::path::Path, mode| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod")
+        };
+        let exe = dir.path().join("exe");
+        let plain = dir.path().join("plain");
+        let subdir = dir.path().join("subdir");
+        std::fs::write(&exe, b"#!/bin/sh\n").expect("write");
+        std::fs::write(&plain, b"").expect("write");
+        std::fs::create_dir(&subdir).expect("mkdir");
+        chmod(&exe, 0o755);
+        chmod(&plain, 0o644);
+        chmod(&subdir, 0o755);
+
+        assert!(is_executable_file(&exe));
+        assert!(!is_executable_file(&plain));
+        assert!(!is_executable_file(&subdir), "a directory is not a command");
+        assert!(!is_executable_file(&dir.path().join("missing")));
+
+        let subdir = subdir.to_str().expect("utf-8 tempdir");
+        assert!(!CommandProvider::is_direct_argv(&argv(&[subdir, "hello"])));
     }
 }
