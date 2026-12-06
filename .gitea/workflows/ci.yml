@@ -2,12 +2,18 @@
 # cargo audit) on main and on pull requests. A v* tag runs the same gate in
 # release.yml, so it is not repeated here. The toolchain is the one
 # rust-toolchain.toml pins.
+#
+# Every Monday (UTC) the gate runs again on main: an advisory can appear, or
+# an Arch package update can break the build, with no commit here, and
+# owlry-git builds main. A red weekly run is the reminder to act.
 name: CI
 
 on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "41 6 * * 1"
   workflow_dispatch:
 
 # The gate only reads the code.
