@@ -410,7 +410,7 @@ fn header(p: &mut Canvas<'_>, painter: &mut Painter, pen: &Pen<'_>, m: &Model, r
     let text = inset(pill, pen.px(MODE_PAD));
     painter.text(
         p,
-        Text::Once(&m.mode),
+        Text::Kept(Public::shown(&m.mode)),
         text,
         mode_style,
         accent,
