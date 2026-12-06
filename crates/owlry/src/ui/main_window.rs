@@ -27,10 +27,6 @@ use results::LazyLoadState;
 struct SubmenuState {
     /// Whether we're currently in a submenu
     active: bool,
-    /// The service name being viewed
-    service_name: String,
-    /// Display name for the header
-    display_name: String,
     /// The submenu items (actions)
     items: Vec<LaunchItem>,
     /// Saved search text to restore on exit
