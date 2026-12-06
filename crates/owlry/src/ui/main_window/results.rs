@@ -12,10 +12,56 @@ pub(super) struct LazyLoadState {
 }
 
 /// Number of items to display initially and per batch
-pub(super) const INITIAL_RESULTS: usize = 15;
+const INITIAL_RESULTS: usize = 15;
 const LOAD_MORE_BATCH: usize = 10;
 
 impl MainWindow {
+    /// Replace the list's rows with `items` (match text `highlight` marked),
+    /// select the first row, and make `items` the current results.
+    pub(super) fn show_results(
+        results_list: &ListBox,
+        current_results: &Rc<RefCell<Vec<LaunchItem>>>,
+        items: Vec<LaunchItem>,
+        highlight: &str,
+    ) {
+        results_list.remove_all();
+
+        for item in &items {
+            let row = ResultRow::new(item, highlight);
+            results_list.append(&row);
+        }
+
+        if let Some(first_row) = results_list.row_at_index(0) {
+            results_list.select_row(Some(&first_row));
+        }
+
+        *current_results.borrow_mut() = items;
+    }
+
+    /// Show the first `INITIAL_RESULTS` of `items` and keep all of them in
+    /// `lazy_state` for paging in on scroll. Leaves `lazy_state.query` alone.
+    /// Returns the number of rows shown.
+    pub(super) fn show_results_paged(
+        results_list: &ListBox,
+        current_results: &Rc<RefCell<Vec<LaunchItem>>>,
+        lazy_state: &Rc<RefCell<LazyLoadState>>,
+        items: Vec<LaunchItem>,
+        highlight: &str,
+    ) -> usize {
+        let initial_count = INITIAL_RESULTS.min(items.len());
+        Self::show_results(
+            results_list,
+            current_results,
+            items[..initial_count].to_vec(),
+            highlight,
+        );
+
+        let mut lazy = lazy_state.borrow_mut();
+        lazy.all_results = items;
+        lazy.displayed_count = initial_count;
+        initial_count
+    }
+
     /// Schedule initial results population via idle callback.
     /// Call this AFTER `window.present()` so the window appears immediately.
     pub fn schedule_initial_results(&self) {
@@ -47,24 +93,7 @@ impl MainWindow {
                 query_start.elapsed()
             );
 
-            // Clear existing results
-            results_list.remove_all();
-
-            let initial_count = INITIAL_RESULTS.min(results.len());
-
-            for item in results.iter().take(initial_count) {
-                let row = ResultRow::new(item, "");
-                results_list.append(&row);
-            }
-
-            if let Some(first_row) = results_list.row_at_index(0) {
-                results_list.select_row(Some(&first_row));
-            }
-
-            *current_results.borrow_mut() = results[..initial_count].to_vec();
-            let mut lazy = lazy_state.borrow_mut();
-            lazy.all_results = results;
-            lazy.displayed_count = initial_count;
+            Self::show_results_paged(&results_list, &current_results, &lazy_state, results, "");
             crate::bench::results_shown("");
         });
     }

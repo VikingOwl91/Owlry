@@ -37,14 +37,6 @@ impl MainWindow {
         search_entry.set_text("");
         search_entry.set_placeholder_text(Some(labels::OPEN_WITH_PLACEHOLDER));
 
-        results_list.remove_all();
-        for item in &apps {
-            let row = ResultRow::new(item, "");
-            results_list.append(&row);
-        }
-        if let Some(first_row) = results_list.row_at_index(0) {
-            results_list.select_row(Some(&first_row));
-        }
-        *current_results.borrow_mut() = apps;
+        Self::show_results(results_list, current_results, apps, "");
     }
 }

@@ -1,4 +1,3 @@
-use super::results::INITIAL_RESULTS;
 use super::*;
 use crate::launch::{self, HandlerResolution};
 use crate::ui::labels;
@@ -38,18 +37,7 @@ impl MainWindow {
                     .collect();
 
                 // Clear and repopulate
-                results_list.remove_all();
-
-                for item in &filtered {
-                    let row = ResultRow::new(item, "");
-                    results_list.append(&row);
-                }
-
-                if let Some(first_row) = results_list.row_at_index(0) {
-                    results_list.select_row(Some(&first_row));
-                }
-
-                *current_results.borrow_mut() = filtered;
+                Self::show_results(&results_list, &current_results, filtered, "");
                 return;
             }
 
@@ -133,25 +121,14 @@ impl MainWindow {
                                     return;
                                 }
                                 let paint_t = std::time::Instant::now();
-                                results_list_cb.remove_all();
-
-                                let items = result.items;
-                                let initial_count = INITIAL_RESULTS.min(items.len());
-
-                                for item in items.iter().take(initial_count) {
-                                    let row = ResultRow::new(item, &query_for_highlight);
-                                    results_list_cb.append(&row);
-                                }
-
-                                if let Some(first_row) = results_list_cb.row_at_index(0) {
-                                    results_list_cb.select_row(Some(&first_row));
-                                }
-
-                                *current_results_cb.borrow_mut() = items[..initial_count].to_vec();
-                                let mut lazy = lazy_state_cb.borrow_mut();
-                                lazy.all_results = items;
-                                lazy.displayed_count = initial_count;
-                                lazy.query = query_for_highlight;
+                                let initial_count = Self::show_results_paged(
+                                    &results_list_cb,
+                                    &current_results_cb,
+                                    &lazy_state_cb,
+                                    result.items,
+                                    &query_for_highlight,
+                                );
+                                lazy_state_cb.borrow_mut().query = query_for_highlight;
                                 crate::bench::results_shown(&raw_text_at_dispatch);
                                 log::debug!(
                                     "search: paint {} rows +{:.1?} | total dispatch→paint +{:.1?}",
@@ -171,24 +148,14 @@ impl MainWindow {
                             tag.as_deref(),
                         );
 
-                        results_list.remove_all();
-
-                        let initial_count = INITIAL_RESULTS.min(results.len());
-
-                        for item in results.iter().take(initial_count) {
-                            let row = ResultRow::new(item, &query_str);
-                            results_list.append(&row);
-                        }
-
-                        if let Some(first_row) = results_list.row_at_index(0) {
-                            results_list.select_row(Some(&first_row));
-                        }
-
-                        *current_results.borrow_mut() = results[..initial_count].to_vec();
-                        let mut lazy = lazy_state.borrow_mut();
-                        lazy.all_results = results;
-                        lazy.query = query_str;
-                        lazy.displayed_count = initial_count;
+                        Self::show_results_paged(
+                            &results_list,
+                            &current_results,
+                            &lazy_state,
+                            results,
+                            &query_str,
+                        );
+                        lazy_state.borrow_mut().query = query_str;
                     }
                 },
             );
