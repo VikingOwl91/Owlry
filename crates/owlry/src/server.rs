@@ -807,9 +807,8 @@ impl Server {
                     // unknown ids by emitting Plugin(prefix_str) — that's
                     // what the dynamic-prefix-fallback in parse_query does.
                     use std::str::FromStr;
-                    if let Ok(prefix_type) = crate::providers::ProviderType::from_str(prefix_str) {
-                        filter.set_prefix(Some(prefix_type));
-                    }
+                    let Ok(prefix_type) = crate::providers::ProviderType::from_str(prefix_str);
+                    filter.set_prefix(Some(prefix_type));
                 }
                 let (max, weight) = {
                     let Ok(cfg) = config.read() else {

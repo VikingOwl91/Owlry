@@ -463,7 +463,7 @@ impl SearchBackend {
 
 /// Convert an IPC ResultItem to the internal LaunchItem type.
 fn result_to_launch_item(item: ResultItem) -> LaunchItem {
-    let provider: ProviderType = item.provider.parse().unwrap_or(ProviderType::Application);
+    let Ok(provider) = item.provider.parse::<ProviderType>();
     let command = item.command.unwrap_or_default();
     let activation = if item.activation.is_legacy_launch() {
         ItemActivation::from_legacy_command(&command)

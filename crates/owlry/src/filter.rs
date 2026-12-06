@@ -551,8 +551,8 @@ impl ProviderFilter {
     /// "app"/"apps"/"application" -> Application, "cmd"/"command" -> Command,
     /// "dmenu" -> Dmenu, and everything else -> Plugin(id).
     pub fn mode_string_to_provider_type(mode: &str) -> ProviderType {
-        mode.parse::<ProviderType>()
-            .unwrap_or_else(|_| ProviderType::Plugin(mode.to_string()))
+        let Ok(provider) = mode.parse();
+        provider
     }
 
     /// Get display name for current mode

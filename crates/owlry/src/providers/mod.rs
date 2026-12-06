@@ -310,15 +310,16 @@ impl ProviderType {
         let name = name.to_lowercase();
         match PLUGIN_ALIASES.iter().find(|(alias, _)| *alias == name) {
             Some((_, type_id)) => ProviderType::Plugin((*type_id).to_string()),
-            None => name
-                .parse()
-                .unwrap_or_else(|_| ProviderType::Plugin(name.clone())),
+            None => {
+                let Ok(provider) = name.parse();
+                provider
+            }
         }
     }
 }
 
 impl std::str::FromStr for ProviderType {
-    type Err = String;
+    type Err = std::convert::Infallible;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.to_lowercase().as_str() {
@@ -1133,14 +1134,12 @@ impl ProviderManager {
 
     /// Refresh a specific provider by its type_id or a known [`ProviderType`] alias.
     ///
-    /// Returns the provider's display name when it exists, so callers can
-    /// report an unknown id instead of treating it as a successful no-op.
+    /// Returns whether a provider matched, so callers can report an unknown
+    /// id instead of treating it as a successful no-op.
     pub fn refresh_provider(&mut self, provider_id: &str) -> bool {
         // `ProviderType::from_str` is infallible — an unknown id becomes
         // `Plugin(id)`, so the loop below is what actually rejects it.
-        let Ok(requested) = provider_id.parse::<ProviderType>() else {
-            return false;
-        };
+        let Ok(requested) = provider_id.parse::<ProviderType>();
         for provider in &mut self.providers {
             if provider.provider_type() == requested {
                 provider.refresh();
@@ -1158,9 +1157,7 @@ impl ProviderManager {
     /// pre-built items. Used by the application watcher so the desktop-entry
     /// scan runs before the write lock is taken.
     pub fn install_items(&mut self, provider_id: &str, items: Vec<LaunchItem>) -> bool {
-        let Ok(requested) = provider_id.parse::<ProviderType>() else {
-            return false;
-        };
+        let Ok(requested) = provider_id.parse::<ProviderType>();
         for provider in &mut self.providers {
             if provider.provider_type() == requested {
                 return provider.set_items(items);
