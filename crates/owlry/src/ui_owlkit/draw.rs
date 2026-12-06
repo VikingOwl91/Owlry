@@ -10,7 +10,8 @@ use owlkit::icons::Icons;
 use owlkit::kit::{self, Fonts, Input, Memory, TextField, Ui};
 use owlkit::text::{self, Align, Line, Lines, Public, Style, Text};
 use owlkit::tiny_skia::{
-    Color, FillRule, FilterQuality, Paint, PathBuilder, PixmapPaint, Stroke, Transform,
+    Color, FillRule, FilterQuality, Paint, PathBuilder, Pixmap, PixmapPaint, PremultipliedColorU8,
+    Stroke, Transform,
 };
 
 use super::model::{Model, Part};
@@ -530,6 +531,7 @@ fn row(
 
 /// The row's icon, as the GTK row picks it: `text:` and emoji as text, a
 /// path as a file, a name from the icon theme, else the provider's default.
+/// A `-symbolic` icon takes the text's colour, as in GTK.
 fn icon_of(p: &mut Canvas<'_>, painter: &mut Painter, pen: &Pen<'_>, item: &LaunchItem, r: Rect) {
     let name = match item.icon.as_deref().map(icon::kind) {
         Some(IconKind::Text(t)) => {
@@ -549,9 +551,13 @@ fn icon_of(p: &mut Canvas<'_>, painter: &mut Painter, pen: &Pen<'_>, item: &Laun
         Some(IconKind::Path(t) | IconKind::Name(t)) => t,
     };
     let px = r.width.round() as u32;
-    let Some(pixmap) = painter.icons.get(name, px) else {
+    let Some(mut pixmap) = painter.icons.get(name, px) else {
         return;
     };
+    // Every provider default is symbolic too.
+    if name.ends_with("-symbolic") {
+        tint(&mut pixmap, pen.pal.text);
+    }
     p.pixmap.draw_pixmap(
         r.x as i32 - p.x,
         r.y as i32 - p.y,
@@ -563,6 +569,25 @@ fn icon_of(p: &mut Canvas<'_>, painter: &mut Painter, pen: &Pen<'_>, item: &Laun
         Transform::identity(),
         None,
     );
+}
+
+/// Paints every pixel of `icon` in `c`, keeping how much of it the icon
+/// covers: a symbolic icon recoloured, as GTK recolours one.
+fn tint(icon: &mut Pixmap, c: Color) {
+    let c = c.premultiply().to_color_u8();
+    for px in icon.pixels_mut() {
+        let cover = u16::from(px.alpha());
+        let scale = |v: u8| ((u16::from(v) * cover + 127) / 255) as u8;
+        // `c` is premultiplied, so each channel stays within the alpha.
+        if let Some(t) = PremultipliedColorU8::from_rgba(
+            scale(c.red()),
+            scale(c.green()),
+            scale(c.blue()),
+            scale(c.alpha()),
+        ) {
+            *px = t;
+        }
+    }
 }
 
 fn with_alpha(c: Color, a: f32) -> Color {
@@ -646,6 +671,21 @@ mod tests {
             };
             rounded(&mut canvas, r, 12.0, c, None);
         }
+    }
+
+    #[test]
+    fn a_tinted_icon_takes_the_colour_and_keeps_its_cover() {
+        let mut icon = Pixmap::new(3, 1).unwrap();
+        let grey = |a| PremultipliedColorU8::from_rgba(a / 4, a / 4, a / 4, a).unwrap();
+        icon.pixels_mut()
+            .copy_from_slice(&[grey(0), grey(128), grey(255)]);
+        tint(&mut icon, Color::from_rgba8(255, 0, 100, 255));
+        let px: Vec<_> = icon
+            .pixels()
+            .iter()
+            .map(|p| (p.red(), p.green(), p.blue(), p.alpha()))
+            .collect();
+        assert_eq!(px, [(0, 0, 0, 0), (128, 0, 50, 128), (255, 0, 100, 255)]);
     }
 
     #[test]
