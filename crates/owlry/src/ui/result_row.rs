@@ -1,4 +1,5 @@
-use crate::providers::{LaunchItem, ProviderType};
+use crate::providers::LaunchItem;
+use crate::ui::highlight::should_highlight;
 use crate::ui::icon::{self, IconKind};
 use gtk4::prelude::*;
 use gtk4::{Box as GtkBox, Image, Label, ListBoxRow, Orientation, Widget};
@@ -6,28 +7,6 @@ use gtk4::{Box as GtkBox, Image, Label, ListBoxRow, Orientation, Widget};
 #[allow(dead_code)]
 pub struct ResultRow {
     row: ListBoxRow,
-}
-
-/// Check if this item should be highlighted based on the query.
-/// Highlighted when:
-/// - Item is from an auto-detecting plugin (calculator, converter) that parsed
-///   the query into a result — these produce direct answers, not search results
-/// - Item name exactly matches the query (case-insensitive)
-fn should_highlight(item: &LaunchItem, query: &str) -> bool {
-    if query.is_empty() {
-        return false;
-    }
-
-    // Exact name match (case-insensitive)
-    if item.name.eq_ignore_ascii_case(query) {
-        return true;
-    }
-
-    // Auto-detect plugins that produce direct answers (not search tools)
-    matches!(
-        &item.provider,
-        ProviderType::Plugin(id) if matches!(id.as_str(), "calc" | "conv")
-    )
 }
 
 impl ResultRow {
