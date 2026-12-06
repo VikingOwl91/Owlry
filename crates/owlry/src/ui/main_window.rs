@@ -55,9 +55,6 @@ pub struct MainWindow {
     submenu_state: Rc<RefCell<SubmenuState>>,
     /// Parsed tab config (ProviderTypes for cycling)
     tab_order: Rc<Vec<ProviderType>>,
-    /// Custom prompt text (overrides dynamic placeholder when set)
-    #[allow(dead_code)]
-    custom_prompt: Option<String>,
     /// Lazy loading state
     lazy_state: Rc<RefCell<LazyLoadState>>,
     /// Debounce source ID for cancelling pending searches
@@ -157,9 +154,8 @@ impl MainWindow {
         header_box.append(&filter_tabs);
 
         // Search entry with dynamic placeholder (or custom prompt if provided)
-        let placeholder = custom_prompt
-            .clone()
-            .unwrap_or_else(|| labels::placeholder(&filter.borrow(), &provider_descs));
+        let placeholder =
+            custom_prompt.unwrap_or_else(|| labels::placeholder(&filter.borrow(), &provider_descs));
         let search_entry = Entry::builder()
             .placeholder_text(&placeholder)
             .hexpand(true)
@@ -225,7 +221,6 @@ impl MainWindow {
             filter_buttons,
             submenu_state: Rc::new(RefCell::new(SubmenuState::default())),
             tab_order,
-            custom_prompt,
             lazy_state,
             debounce_source: Rc::new(RefCell::new(None)),
             is_dmenu_mode,
