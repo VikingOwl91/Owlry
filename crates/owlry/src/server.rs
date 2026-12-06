@@ -760,9 +760,6 @@ impl Server {
         Ok(())
     }
 
-    /// Dispatch a single request to the appropriate subsystem and return
-    /// the response.
-    ///
     /// Rebuild any provider whose backing program has appeared or disappeared.
     ///
     /// The detection pass runs under a read lock and is a `PATH` stat per gated
@@ -783,6 +780,8 @@ impl Server {
         }
     }
 
+    /// Dispatch a single request to the appropriate subsystem and return
+    /// the response.
     fn handle_request(
         request: &Request,
         pm: &Arc<RwLock<ProviderManager>>,
