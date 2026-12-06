@@ -175,7 +175,7 @@ Implementation notes worth keeping straight:
 
 Two traits in `src/providers/mod.rs`:
 
-- **`Provider`** — static providers (apps, commands, power, clipboard, emoji, rofimoji, ssh, systemd). Populate `self.items` in `refresh()`, return `&self.items` from `items()`. Optional: `prefix()`, `icon()`, `tab_label()`, `search_noun()`, `position()`, `priority()`, `submenu_actions(data)`, `execute_action(command)`.
+- **`Provider`** — static providers (apps, commands, power, clipboard, emoji, rofimoji, ssh, systemd). Populate `self.items` in `refresh()`, return `&self.items` from `items()`. Optional: `prefix()`, `icon()`, `tab_label()`, `search_noun()`, `priority()`, `submenu_actions(data)`, `execute_action(command)`.
 - **`DynamicProvider`** — per-keystroke providers (calculator, converter, filesearch, websearch). Generate items in `query(text)`. No `refresh`/`items` cache.
 
 Static provider caches are kept fresh by the application-directory watcher
