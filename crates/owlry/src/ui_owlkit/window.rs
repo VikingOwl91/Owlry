@@ -9,7 +9,7 @@ use std::time::Duration;
 use owlkit::canvas::Canvas;
 use owlkit::frame;
 use owlkit::scale::{self, Fractional, Scale, ScaleHandler, Scaler};
-use owlkit::{Damage, Rect, Region};
+use owlkit::{Bands, Rect, Region};
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState, FrameCallbackData};
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::reexports::calloop::futures::Scheduler;
@@ -313,22 +313,23 @@ impl App {
         let rows = draw::Layout::of(self.scale.factor(), (w, h)).rows;
         self.model.keep_selected_in_view(rows);
         let look = self.model.look();
-        let damage = self.damage(&look, size);
-        if damage != Damage::None {
-            self.present(damage, look, size);
+        let bands = self.damage(&look, size);
+        if !bands.is_none() {
+            self.present(bands, look, size);
         }
     }
 
     /// What changed since the frame on screen: the bands of the parts that
-    /// differ, as one region of whole rows; everything at the first frame,
-    /// at a new size or scale, and on every frame when the bench asks for
-    /// full repaints.
-    fn damage(&self, look: &Look, (w, h): (u32, u32)) -> Damage {
+    /// differ, each a region of whole rows, kept apart where that is cheaper
+    /// than one region over them all; everything at the first frame, at a
+    /// new size or scale, and on every frame when the bench asks for full
+    /// repaints.
+    fn damage(&self, look: &Look, (w, h): (u32, u32)) -> Bands {
         let shown = self.shown.as_ref().filter(|shown| {
             shown.size == (w, h) && shown.scale == self.scale && !crate::bench::full_repaint()
         });
         let Some(shown) = shown else {
-            return Damage::Full;
+            return Bands::FULL;
         };
         let s = self.scale.factor();
         let l = draw::Layout::of(s, (w as f32, h as f32));
@@ -345,24 +346,27 @@ impl App {
             Part::Row(_) => 0.0,
             _ => reach,
         };
-        let (y0, y1) = look
+        let mut bands = Bands::NONE;
+        for (y0, y1) in look
             .changed(&shown.look)
             .filter_map(|part| Some((l.of_part(part)?, reach_of(part))))
             .map(|(r, reach)| whole_corners(band(r, reach, h), corners, h))
-            .fold((h, 0), |(a, b), (y0, y1)| (a.min(y0), b.max(y1)));
-        Damage::of(Region {
-            x: 0,
-            y: y0,
-            width: w,
-            height: y1.saturating_sub(y0),
-        })
+        {
+            bands.add(Region {
+                x: 0,
+                y: y0,
+                width: w,
+                height: y1.saturating_sub(y0),
+            });
+        }
+        bands
     }
 
-    /// Paints what `damage` and the buffer it goes into lack, each band from
+    /// Paints what `bands` and the buffer it goes into lack, each band from
     /// the empty panel's rows (or from nothing, with the panel painted, when
     /// the bench asks), and commits the buffer. A frame that does not go out
     /// leaves the next to repaint whole.
-    fn present(&mut self, damage: Damage, look: Look, (w, h): (u32, u32)) {
+    fn present(&mut self, bands: Bands, look: Look, (w, h): (u32, u32)) {
         let format = *self
             .format
             .get_or_insert_with(|| owlkit::frame::format(self.shm.formats()));
@@ -389,50 +393,59 @@ impl App {
             self.missed = !make_failed;
             return;
         };
-        let Some(region) = self.buffers.repaint(slot, damage) else {
+        let repaint = self.buffers.repaint_bands(slot, bands);
+        if repaint.is_none() {
             return;
-        };
+        }
         let with_panel = crate::bench::full_repaint();
         if !with_panel && self.ground.as_ref().map(|g| g.key) != Some((w, h, self.scale)) {
             self.ground = Some(ground_of(&self.model, self.scale, (w, h)));
         }
-        // The ground is whole rows; owlry's regions are too.
-        let ground = (self.ground.as_ref()).filter(|_| !with_panel && region.width == w);
         let buffer = self.buffers.buffer(slot);
         let Some(data) = buffer.canvas(&mut self.pool) else {
             self.shown = None;
             return;
         };
         let (painter, model, s) = (&mut self.painter, &mut self.model, self.scale.factor());
-        let painted = frame::paint_region(data, w, h, format, region, |canvas| {
-            if let Some(g) = ground {
-                g.fill(canvas.pixmap.data_mut(), region.y, w as usize * 4);
+        for region in repaint.regions(w, h) {
+            // The ground is whole rows; owlry's regions are too.
+            let ground = (self.ground.as_ref()).filter(|_| !with_panel && region.width == w);
+            let painted = frame::paint_region(data, w, h, format, region, |canvas| {
+                if let Some(g) = ground {
+                    g.fill(canvas.pixmap.data_mut(), region.y, w as usize * 4);
+                }
+                draw::frame(
+                    canvas,
+                    painter,
+                    model,
+                    s,
+                    (w as f32, h as f32),
+                    ground.is_none(),
+                );
+            });
+            if painted.is_none() {
+                self.shown = None;
+                return;
             }
-            draw::frame(
-                canvas,
-                painter,
-                model,
-                s,
-                (w as f32, h as f32),
-                ground.is_none(),
-            );
-        });
+        }
         let surface = self.layer.wl_surface();
-        if painted.is_none() || buffer.attach_to(surface).is_err() {
+        if buffer.attach_to(surface).is_err() {
             self.shown = None;
             return;
         }
         scale::apply(surface, self.scaler.as_ref(), self.scale, self.size);
-        surface.damage_buffer(
-            region.x as i32,
-            region.y as i32,
-            region.width as i32,
-            region.height as i32,
-        );
+        for region in repaint.regions(w, h) {
+            surface.damage_buffer(
+                region.x as i32,
+                region.y as i32,
+                region.width as i32,
+                region.height as i32,
+            );
+        }
         surface.frame(&self.qh, FrameCallbackData(surface.clone()));
         self.layer.commit();
         self.frame_pending = true;
-        self.buffers.shown(slot, damage);
+        self.buffers.shown_bands(slot, bands);
         self.shown = Some(Shown {
             look,
             size: (w, h),
