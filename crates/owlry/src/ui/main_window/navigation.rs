@@ -332,7 +332,12 @@ impl MainWindow {
                 }
                 // Shift+Enter: "Open with…". On a file result, open the app
                 // picker. Inside an active picker, set the chosen app as the
-                // default for the file's type, then open.
+                // default for the file's type, then open. In `--print` mode
+                // there is no picker: Shift+Enter prints, as Enter does.
+                Key::Return | Key::KP_Enter if shift && print_mode => {
+                    search_entry.emit_activate();
+                    gtk4::glib::Propagation::Stop
+                }
                 Key::Return | Key::KP_Enter if shift => {
                     let selected = results_list
                         .selected_row()

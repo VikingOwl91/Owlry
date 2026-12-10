@@ -208,29 +208,9 @@ impl MainWindow {
                 .or_else(|| results_list_for_activate.row_at_index(0));
 
             // Handle the case where we have a selected item
-            if let Some(row) = selected {
-                let index = row.index() as usize;
-                // `--print`: write the item's text and leave, instead of
-                // running, opening a submenu or an action.
-                if print_mode_for_activate
-                    && let Some(item) = current_results_for_activate.borrow().get(index)
-                {
-                    match launch::print_selection(
-                        item,
-                        &config_for_activate.borrow(),
-                        &backend_for_activate,
-                    ) {
-                        Ok(()) => std::process::exit(0),
-                        Err(message) => {
-                            log::warn!("{message}");
-                            crate::notify::notify("Nothing to print", &message);
-                            return;
-                        }
-                    }
-                }
-
-                if Self::activate_result(
-                    index,
+            if let Some(row) = selected
+                && Self::activate_result(
+                    row.index() as usize,
                     &backend_for_activate,
                     &config_for_activate,
                     &submenu_state_for_activate,
@@ -241,9 +221,10 @@ impl MainWindow {
                     &search_entry_for_activate,
                     &window_for_activate,
                     is_dmenu_mode_for_activate,
-                ) {
-                    return;
-                }
+                    print_mode_for_activate,
+                )
+            {
+                return;
             }
 
             // No item selected/matched - in dmenu mode, output the typed text
@@ -283,7 +264,7 @@ impl MainWindow {
         }
     }
 
-    /// Double-click to launch.
+    /// A click on a row (GTK4 lists activate on a single click) launches it.
     fn connect_row_activated(&self) {
         let current_results = self.current_results.clone();
         let config = self.config.clone();
@@ -294,9 +275,10 @@ impl MainWindow {
         let mode_label = self.mode_label.clone();
         let hints_label = self.hints_label.clone();
         let search_entry = self.search_entry.clone();
+        let print_mode = self.print_mode;
 
         self.results_list.connect_row_activated(move |_list, row| {
-            // Unlike Enter, a double-click never exits the process in dmenu
+            // Unlike Enter, a click never exits the process in dmenu
             // mode: a finished item only closes the window.
             Self::activate_result(
                 row.index() as usize,
@@ -310,18 +292,21 @@ impl MainWindow {
                 &search_entry,
                 &window,
                 false,
+                print_mode,
             );
         });
     }
 
-    /// Activate the result at `index`, as Enter and a double-click both do.
+    /// Activate the result at `index`, as Enter and a click both do.
     /// Inside the "Open with…" picker the row's application opens the file
     /// once (no persistence); a file whose type has no associated application
     /// opens the picker; an item with a submenu opens it; any other item runs
     /// its action, and the search refreshes if the window stays open.
     ///
     /// With `exit_in_dmenu` (Enter in dmenu mode) a finished item exits the
-    /// process with 0 instead of only closing the window.
+    /// process with 0 instead of only closing the window. With `print_mode`
+    /// (`--print`) the item's text is written and the process exits, before
+    /// any of the above; an item without text only notifies.
     ///
     /// Returns `false` only when there is no result at `index`.
     #[allow(clippy::too_many_arguments)]
@@ -337,12 +322,27 @@ impl MainWindow {
         search_entry: &Entry,
         window: &ApplicationWindow,
         exit_in_dmenu: bool,
+        print_mode: bool,
     ) -> bool {
         // A copy, so no borrow of the results outlives this statement: the
         // refresh at the end replaces them from inside the `changed` signal.
         let Some(item) = current_results.borrow().get(index).cloned() else {
             return false;
         };
+
+        // `--print`: write the item's text and leave, instead of running,
+        // opening a submenu or an action. An item without text was still
+        // handled: Enter must not fall through to dmenu's typed-text exit.
+        if print_mode {
+            match launch::print_selection(&item, &config.borrow(), backend) {
+                Ok(()) => std::process::exit(0),
+                Err(message) => {
+                    log::warn!("{message}");
+                    crate::notify::notify("Nothing to print", &message);
+                    return true;
+                }
+            }
+        }
 
         // "Open with…" picker is active: the selected row is an
         // application. Open the file with it once (no persist).
