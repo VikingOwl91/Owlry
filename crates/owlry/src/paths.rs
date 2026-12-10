@@ -138,6 +138,7 @@ pub fn xdg_application_dirs() -> Vec<PathBuf> {
             add_dir(PathBuf::from(dir).join("applications"));
         }
     }
+    // Some environments set XDG_DATA_DIRS without including these
     add_dir(PathBuf::from("/usr/share/applications"));
     add_dir(PathBuf::from("/usr/local/share/applications"));
 
@@ -151,36 +152,15 @@ pub fn xdg_application_dirs() -> Vec<PathBuf> {
 /// - $XDG_DATA_DIRS/*/applications (defaults to /usr/local/share:/usr/share)
 /// - Additional Flatpak and Snap directories
 pub fn system_data_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    let mut seen = std::collections::HashSet::new();
+    // 1-3. User data dir, XDG_DATA_DIRS, then the spec defaults.
+    let mut dirs = xdg_application_dirs();
 
     // Helper to add unique directories
     let mut add_dir = |path: PathBuf| {
-        if seen.insert(path.clone()) {
+        if !dirs.contains(&path) {
             dirs.push(path);
         }
     };
-
-    // 1. User data directory first (highest priority)
-    if let Some(data) = data_home() {
-        add_dir(data.join("applications"));
-    }
-
-    // 2. XDG_DATA_DIRS - parse the environment variable
-    // Default per spec: /usr/local/share:/usr/share
-    let xdg_data_dirs = std::env::var("XDG_DATA_DIRS")
-        .unwrap_or_else(|_| "/usr/local/share:/usr/share".to_string());
-
-    for dir in xdg_data_dirs.split(':') {
-        if !dir.is_empty() {
-            add_dir(PathBuf::from(dir).join("applications"));
-        }
-    }
-
-    // 3. Always include standard system directories as fallback
-    // Some environments set XDG_DATA_DIRS without including these
-    add_dir(PathBuf::from("/usr/share/applications"));
-    add_dir(PathBuf::from("/usr/local/share/applications"));
 
     // 4. Flatpak directories (user and system)
     if let Some(data) = data_home() {
@@ -388,6 +368,26 @@ mod tests {
             assert!(config.ends_with("owlry"));
             assert!(data.ends_with("owlry"));
         }
+    }
+
+    #[test]
+    fn system_data_dirs_appends_package_manager_dirs_to_the_xdg_ones() {
+        let xdg = xdg_application_dirs();
+        let all = system_data_dirs();
+        assert_eq!(all[..xdg.len()], xdg[..], "XDG dirs first, in order");
+
+        let mut extra = Vec::new();
+        if let Some(data) = data_home() {
+            extra.push(data.join("flatpak/exports/share/applications"));
+        }
+        extra.push(PathBuf::from("/var/lib/flatpak/exports/share/applications"));
+        extra.push(PathBuf::from("/var/lib/snapd/desktop/applications"));
+        if let Some(home) = dirs::home_dir() {
+            extra.push(home.join(".nix-profile/share/applications"));
+        }
+        extra.push(PathBuf::from("/run/current-system/sw/share/applications"));
+        extra.retain(|dir| !xdg.contains(dir));
+        assert_eq!(all[xdg.len()..], extra[..], "then the rest, unrepeated");
     }
 
     #[test]

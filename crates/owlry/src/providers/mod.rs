@@ -310,15 +310,16 @@ impl ProviderType {
         let name = name.to_lowercase();
         match PLUGIN_ALIASES.iter().find(|(alias, _)| *alias == name) {
             Some((_, type_id)) => ProviderType::Plugin((*type_id).to_string()),
-            None => name
-                .parse()
-                .unwrap_or_else(|_| ProviderType::Plugin(name.clone())),
+            None => {
+                let Ok(provider) = name.parse();
+                provider
+            }
         }
     }
 }
 
 impl std::str::FromStr for ProviderType {
-    type Err = String;
+    type Err = std::convert::Infallible;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.to_lowercase().as_str() {
@@ -958,19 +959,13 @@ impl ProviderManager {
 
         // Empty query (after widgets) — frecency-sorted items.
         if query.is_empty() {
-            let mut scored_refs: Vec<(&LaunchItem, i64)> = self
+            let scored_refs: Vec<(&LaunchItem, i64)> = self
                 .providers
                 .iter()
                 .filter(|p| p.position() != ProviderPosition::Widget)
                 .filter(|p| filter.is_active(p.provider_type()))
                 .flat_map(|p| p.items().iter())
-                .filter(|item| {
-                    if let Some(tag) = tag_filter {
-                        item.tags.iter().any(|t| t.to_lowercase().contains(tag))
-                    } else {
-                        true
-                    }
-                })
+                .filter(|item| matches_tag_filter(item, tag_filter))
                 .map(|item| {
                     let frecency_score = frecency.get_score_at(&item.id, now);
                     let boosted = (frecency_score * frecency_weight * 100.0) as i64;
@@ -978,27 +973,13 @@ impl ProviderManager {
                 })
                 .collect();
 
-            if scored_refs.len() > max_results {
-                scored_refs.select_nth_unstable_by(max_results, |a, b| b.1.cmp(&a.1));
-                scored_refs.truncate(max_results);
-            }
-            scored_refs.sort_by_key(|x| std::cmp::Reverse(x.1));
-
-            results.extend(
-                scored_refs
-                    .into_iter()
-                    .map(|(item, score)| (item.clone(), score)),
-            );
-            results.sort_by_key(|x| std::cmp::Reverse(x.1));
-            results.truncate(max_results);
+            merge_top_k(&mut results, scored_refs, max_results);
             return results;
         }
 
         // Regular search with frecency boost and tag matching.
         let score_item = |item: &LaunchItem| -> Option<i64> {
-            if let Some(tag) = tag_filter
-                && !item.tags.iter().any(|t| t.to_lowercase().contains(tag))
-            {
+            if !matches_tag_filter(item, tag_filter) {
                 return None;
             }
             let name_score = self.matcher.fuzzy_match(&item.name, query);
@@ -1013,18 +994,7 @@ impl ProviderManager {
                 .max()
                 .map(|s| s / 3);
 
-            let base_score = match (name_score, desc_score, tag_score) {
-                (Some(n), Some(d), Some(t)) => Some(n.max(d).max(t)),
-                (Some(n), Some(d), None) => Some(n.max(d)),
-                (Some(n), None, Some(t)) => Some(n.max(t)),
-                (Some(n), None, None) => Some(n),
-                (None, Some(d), Some(t)) => Some((d / 2).max(t)),
-                (None, Some(d), None) => Some(d / 2),
-                (None, None, Some(t)) => Some(t),
-                (None, None, None) => None,
-            };
-
-            base_score.map(|s| {
+            combined_match_score(name_score, desc_score, tag_score).map(|s| {
                 let frecency_score = frecency.get_score_at(&item.id, now);
                 let frecency_boost = (frecency_score * frecency_weight * 10.0) as i64;
                 let exact_match_boost = if item.name.eq_ignore_ascii_case(query) {
@@ -1054,19 +1024,7 @@ impl ProviderManager {
             }
         }
 
-        if scored_refs.len() > max_results {
-            scored_refs.select_nth_unstable_by(max_results, |a, b| b.1.cmp(&a.1));
-            scored_refs.truncate(max_results);
-        }
-        scored_refs.sort_by_key(|x| std::cmp::Reverse(x.1));
-
-        results.extend(
-            scored_refs
-                .into_iter()
-                .map(|(item, score)| (item.clone(), score)),
-        );
-        results.sort_by_key(|x| std::cmp::Reverse(x.1));
-        results.truncate(max_results);
+        merge_top_k(&mut results, scored_refs, max_results);
 
         #[cfg(feature = "dev-logging")]
         {
@@ -1176,14 +1134,12 @@ impl ProviderManager {
 
     /// Refresh a specific provider by its type_id or a known [`ProviderType`] alias.
     ///
-    /// Returns the provider's display name when it exists, so callers can
-    /// report an unknown id instead of treating it as a successful no-op.
+    /// Returns whether a provider matched, so callers can report an unknown
+    /// id instead of treating it as a successful no-op.
     pub fn refresh_provider(&mut self, provider_id: &str) -> bool {
         // `ProviderType::from_str` is infallible — an unknown id becomes
         // `Plugin(id)`, so the loop below is what actually rejects it.
-        let Ok(requested) = provider_id.parse::<ProviderType>() else {
-            return false;
-        };
+        let Ok(requested) = provider_id.parse::<ProviderType>();
         for provider in &mut self.providers {
             if provider.provider_type() == requested {
                 provider.refresh();
@@ -1201,9 +1157,7 @@ impl ProviderManager {
     /// pre-built items. Used by the application watcher so the desktop-entry
     /// scan runs before the write lock is taken.
     pub fn install_items(&mut self, provider_id: &str, items: Vec<LaunchItem>) -> bool {
-        let Ok(requested) = provider_id.parse::<ProviderType>() else {
-            return false;
-        };
+        let Ok(requested) = provider_id.parse::<ProviderType>();
         for provider in &mut self.providers {
             if provider.provider_type() == requested {
                 return provider.set_items(items);
@@ -1245,6 +1199,41 @@ impl ProviderManager {
         debug!("[Submenu] No submenu actions for provider '{}'", plugin_id);
         None
     }
+}
+
+/// Whether `item` passes the `:tag:` filter: with a filter set, one of the
+/// item's tags, lowercased, must contain it.
+fn matches_tag_filter(item: &LaunchItem, tag_filter: Option<&str>) -> bool {
+    tag_filter.is_none_or(|tag| item.tags.iter().any(|t| t.to_lowercase().contains(tag)))
+}
+
+/// The best of an item's name, description and tag match scores. A
+/// description match counts half when the name itself did not match.
+fn combined_match_score(name: Option<i64>, desc: Option<i64>, tag: Option<i64>) -> Option<i64> {
+    let desc = desc.map(|d| if name.is_some() { d } else { d / 2 });
+    [name, desc, tag].into_iter().flatten().max()
+}
+
+/// Merge the `max_results` best of `scored` into `results`, then keep only
+/// the `max_results` best of the merged list, highest score first.
+fn merge_top_k(
+    results: &mut Vec<(LaunchItem, i64)>,
+    mut scored: Vec<(&LaunchItem, i64)>,
+    max_results: usize,
+) {
+    if scored.len() > max_results {
+        scored.select_nth_unstable_by(max_results, |a, b| b.1.cmp(&a.1));
+        scored.truncate(max_results);
+    }
+    scored.sort_by_key(|x| std::cmp::Reverse(x.1));
+
+    results.extend(
+        scored
+            .into_iter()
+            .map(|(item, score)| (item.clone(), score)),
+    );
+    results.sort_by_key(|x| std::cmp::Reverse(x.1));
+    results.truncate(max_results);
 }
 
 #[cfg(test)]
@@ -2102,5 +2091,28 @@ mod tests {
 
         // SAFETY: restoring what this test replaced.
         unsafe { std::env::set_var("PATH", original) };
+    }
+
+    #[test]
+    fn combined_match_score_takes_the_best_and_halves_a_lone_description() {
+        // (name, desc, tag) -> score, one row per presence combination.
+        let table = [
+            ((Some(10), Some(40), Some(20)), Some(40)),
+            ((Some(10), Some(40), None), Some(40)),
+            ((Some(10), None, Some(20)), Some(20)),
+            ((Some(10), None, None), Some(10)),
+            ((None, Some(40), Some(30)), Some(30)),
+            ((None, Some(40), Some(10)), Some(20)),
+            ((None, Some(41), None), Some(20)),
+            ((None, None, Some(30)), Some(30)),
+            ((None, None, None), None),
+        ];
+        for ((name, desc, tag), expected) in table {
+            assert_eq!(
+                combined_match_score(name, desc, tag),
+                expected,
+                "name={name:?} desc={desc:?} tag={tag:?}"
+            );
+        }
     }
 }

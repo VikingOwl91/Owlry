@@ -48,6 +48,17 @@ fn dedup(providers: Vec<ProviderType>) -> Vec<ProviderType> {
         .collect()
 }
 
+/// `input` without its `:name` prefix: `Some("")` for exactly `:name`, the
+/// text after the single separating space for `:name query`, else `None`.
+fn strip_named_prefix<'a>(input: &'a str, name: &str) -> Option<&'a str> {
+    let rest = input.strip_prefix(':')?.strip_prefix(name)?;
+    if rest.is_empty() {
+        Some(rest)
+    } else {
+        rest.strip_prefix(' ')
+    }
+}
+
 impl ProviderFilter {
     /// Create filter from CLI args and config.
     ///
@@ -288,66 +299,40 @@ impl ProviderFilter {
             ("command", ProviderType::Command),
         ];
 
-        // Single-pass: try each core prefix as both full (":name query") and partial (":name")
-        for (name, provider) in core_prefixes {
-            let with_space = format!(":{} ", name);
-            if let Some(rest) = trimmed.strip_prefix(with_space.as_str()) {
-                #[cfg(feature = "dev-logging")]
+        // Core prefixes first, then the plugin aliases; each name matches as
+        // both full (":name query") and partial (":name").
+        let matched = core_prefixes
+            .iter()
+            .find_map(|(name, provider)| {
+                strip_named_prefix(trimmed, name).map(|rest| (provider.clone(), rest))
+            })
+            .or_else(|| {
+                crate::providers::PLUGIN_ALIASES
+                    .iter()
+                    .find_map(|(name, type_id)| {
+                        strip_named_prefix(trimmed, name)
+                            .map(|rest| (ProviderType::Plugin(type_id.to_string()), rest))
+                    })
+            });
+        if let Some((provider, rest)) = matched {
+            // No name contains a space, so only the full form has one.
+            #[cfg(feature = "dev-logging")]
+            if trimmed.contains(' ') {
                 debug!(
                     "[Filter] parse_query({:?}) -> prefix={:?}, query={:?}",
                     query, provider, rest
                 );
-                return ParsedQuery {
-                    prefix: Some(provider.clone()),
-                    tag_filter: None,
-                    query: rest.to_string(),
-                };
-            }
-            let exact = format!(":{}", name);
-            if trimmed == exact {
-                #[cfg(feature = "dev-logging")]
+            } else {
                 debug!(
                     "[Filter] parse_query({:?}) -> partial prefix {:?}",
                     query, provider
                 );
-                return ParsedQuery {
-                    prefix: Some(provider.clone()),
-                    tag_filter: None,
-                    query: String::new(),
-                };
             }
-        }
-
-        // Single-pass: try each plugin prefix as both full and partial
-        for (name, type_id) in crate::providers::PLUGIN_ALIASES {
-            let with_space = format!(":{} ", name);
-            if let Some(rest) = trimmed.strip_prefix(with_space.as_str()) {
-                let provider = ProviderType::Plugin(type_id.to_string());
-                #[cfg(feature = "dev-logging")]
-                debug!(
-                    "[Filter] parse_query({:?}) -> prefix={:?}, query={:?}",
-                    query, provider, rest
-                );
-                return ParsedQuery {
-                    prefix: Some(provider),
-                    tag_filter: None,
-                    query: rest.to_string(),
-                };
-            }
-            let exact = format!(":{}", name);
-            if trimmed == exact {
-                let provider = ProviderType::Plugin(type_id.to_string());
-                #[cfg(feature = "dev-logging")]
-                debug!(
-                    "[Filter] parse_query({:?}) -> partial prefix {:?}",
-                    query, provider
-                );
-                return ParsedQuery {
-                    prefix: Some(provider),
-                    tag_filter: None,
-                    query: String::new(),
-                };
-            }
+            return ParsedQuery {
+                prefix: Some(provider),
+                tag_filter: None,
+                query: rest.to_string(),
+            };
         }
 
         // Dynamic plugin prefix fallback: ":word " or ":word" where word is unknown
@@ -566,8 +551,8 @@ impl ProviderFilter {
     /// "app"/"apps"/"application" -> Application, "cmd"/"command" -> Command,
     /// "dmenu" -> Dmenu, and everything else -> Plugin(id).
     pub fn mode_string_to_provider_type(mode: &str) -> ProviderType {
-        mode.parse::<ProviderType>()
-            .unwrap_or_else(|_| ProviderType::Plugin(mode.to_string()))
+        let Ok(provider) = mode.parse();
+        provider
     }
 
     /// Get display name for current mode
@@ -680,6 +665,51 @@ mod tests {
             Some(ProviderType::Plugin("calc".to_string()))
         );
         assert_eq!(result.query, "5+3");
+    }
+
+    #[test]
+    fn parse_query_matches_every_core_and_plugin_prefix() {
+        let core = [
+            ("app", ProviderType::Application),
+            ("apps", ProviderType::Application),
+            ("cmd", ProviderType::Command),
+            ("command", ProviderType::Command),
+        ];
+        let plugins = crate::providers::PLUGIN_ALIASES
+            .iter()
+            .map(|(name, type_id)| (*name, ProviderType::Plugin(type_id.to_string())));
+        let parse = |input: &str| {
+            let parsed = ProviderFilter::parse_query(input);
+            assert_eq!(parsed.tag_filter, None, "{input:?}");
+            (parsed.prefix, parsed.query)
+        };
+
+        for (name, provider) in core.into_iter().chain(plugins) {
+            assert_eq!(
+                parse(&format!(":{name}")),
+                (Some(provider.clone()), String::new()),
+                "partial :{name}"
+            );
+            assert_eq!(
+                parse(&format!(":{name} some query")),
+                (Some(provider), "some query".to_string()),
+                "full :{name}"
+            );
+        }
+
+        let plugin = |id: &str| Some(ProviderType::Plugin(id.to_string()));
+        let edges = [
+            (":app  x", Some(ProviderType::Application), " x"),
+            (":app ", Some(ProviderType::Application), ""),
+            ("  :cmd ls", Some(ProviderType::Command), "ls"),
+            (":appx", plugin("appx"), ""),
+            (":APP", plugin("APP"), ""),
+            (":cmds", plugin("cmds"), ""),
+            (":sys reboot", plugin("power"), "reboot"),
+        ];
+        for (input, prefix, query) in edges {
+            assert_eq!(parse(input), (prefix, query.to_string()), "{input:?}");
+        }
     }
 
     #[test]

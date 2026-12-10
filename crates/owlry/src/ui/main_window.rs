@@ -281,13 +281,7 @@ impl MainWindow {
 
         // Parse tab strings to ProviderType and create buttons
         for (idx, tab_str) in tabs.iter().enumerate() {
-            let provider_type: ProviderType = match tab_str.parse() {
-                Ok(pt) => pt,
-                Err(e) => {
-                    log::warn!("Invalid tab config '{}': {}", tab_str, e);
-                    continue;
-                }
-            };
+            let Ok(provider_type) = tab_str.parse::<ProviderType>();
 
             let meta = labels::meta(&provider_type, descs);
             let label = labels::tab_label(idx, &meta);
