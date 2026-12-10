@@ -762,15 +762,18 @@ impl SeatHandler for App {
     }
     fn remove_capability(
         &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
+        conn: &Connection,
+        qh: &QueueHandle<Self>,
         seat: wl_seat::WlSeat,
         capability: Capability,
     ) {
+        // Not `release()` and drop: with sctk 0.21.1's key repeat, the last
+        // handle would go while calloop reads the compositor's delete_id,
+        // and removing the repeat timer there panics. owlkit drops it after.
         if capability == Capability::Keyboard
             && let Some(i) = self.keyboards.iter().position(|(s, _)| *s == seat)
         {
-            self.keyboards.swap_remove(i).1.release();
+            owlkit::wl::release_keyboard(self.keyboards.swap_remove(i).1, conn, qh);
         }
         if capability == Capability::Pointer
             && let Some(i) = self.pointers.iter().position(|p| p.seat == seat)
