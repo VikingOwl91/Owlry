@@ -582,13 +582,14 @@ fn icon_of(p: &mut Canvas<'_>, painter: &mut Painter, pen: &Pen<'_>, item: &Laun
         Some(IconKind::Path(t) | IconKind::Name(t)) => t,
     };
     let px = r.width.round() as u32;
-    let Some(pixmap) = painter.icons.get(name, px) else {
+    // The cache's own pixmap, not a copy of it per row and frame.
+    let Some(pixmap) = painter.icons.get_shared(name, px) else {
         return;
     };
     p.pixmap.draw_pixmap(
         r.x as i32 - p.x,
         r.y as i32 - p.y,
-        pixmap.as_ref(),
+        (*pixmap).as_ref(),
         &PixmapPaint {
             quality: FilterQuality::Bilinear,
             ..PixmapPaint::default()
