@@ -43,24 +43,6 @@ use std::time::{Duration, Instant};
 use crate::config::Config;
 use crate::data::FrecencyStore;
 
-/// Where a provider sits in the UI.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProviderPosition {
-    /// Normal results list.
-    Normal,
-    /// Widget — rendered at the top of the results, outside the normal flow.
-    Widget,
-}
-
-impl ProviderPosition {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            ProviderPosition::Normal => "normal",
-            ProviderPosition::Widget => "widget",
-        }
-    }
-}
-
 /// Whether a provider exposes a cached item list (static) or generates
 /// results on every keystroke (dynamic). Surfaced by `owlry doctor`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +67,8 @@ pub struct ProviderDescriptor {
     pub name: String,
     pub prefix: Option<String>,
     pub icon: String,
+    /// Always "normal" (widget providers are deferred, D20); kept for the IPC
+    /// `ProviderDesc::position` field older peers read.
     pub position: String,
     pub tab_label: Option<String>,
     pub search_noun: Option<String>,
@@ -385,10 +369,6 @@ pub trait Provider: Send + Sync {
     fn icon(&self) -> &str {
         "application-x-addon"
     }
-    /// UI placement.
-    fn position(&self) -> ProviderPosition {
-        ProviderPosition::Normal
-    }
     /// Priority hint for ordering.
     fn priority(&self) -> u32 {
         0
@@ -432,17 +412,15 @@ pub fn on_path(program: &str) -> bool {
     let Some(path) = std::env::var_os("PATH") else {
         return false;
     };
-    std::env::split_paths(&path).any(|dir| {
-        let candidate = dir.join(program);
-        candidate.is_file()
-            && candidate
-                .metadata()
-                .map(|metadata| {
-                    use std::os::unix::fs::PermissionsExt;
-                    metadata.permissions().mode() & 0o111 != 0
-                })
-                .unwrap_or(false)
-    })
+    std::env::split_paths(&path).any(|dir| is_executable_file(&dir.join(program)))
+}
+
+/// Whether `path` is a regular file (after symlinks) with an exec bit set.
+/// Directories carry exec bits too, so the file check is not optional.
+pub(crate) fn is_executable_file(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata()
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
 /// Trait for built-in providers that produce results per-keystroke.
@@ -875,7 +853,6 @@ impl ProviderManager {
         let resolved = self
             .providers
             .iter()
-            .filter(|p| p.position() != ProviderPosition::Widget)
             .flat_map(|p| p.items().iter())
             .filter_map(|item| entries.get(&item.id).map(|e| (item, e.last_launch)));
         Self::rank_recent(resolved, max_results)
@@ -916,19 +893,6 @@ impl ProviderManager {
         let now = Utc::now();
         let mut results: Vec<(LaunchItem, i64)> = Vec::new();
 
-        // Widget providers contribute on empty query (no prefix active).
-        if filter.active_prefix().is_none() && query.is_empty() {
-            for provider in &self.providers {
-                if provider.position() != ProviderPosition::Widget {
-                    continue;
-                }
-                let base_score = provider.priority() as i64;
-                for (idx, item) in provider.items().iter().enumerate() {
-                    results.push((item.clone(), base_score - idx as i64));
-                }
-            }
-        }
-
         // Dynamic providers (calculator, converter, etc.) — only when there's a query.
         if !query.is_empty() {
             for provider in &self.builtin_dynamic {
@@ -957,12 +921,11 @@ impl ProviderManager {
             }
         }
 
-        // Empty query (after widgets) — frecency-sorted items.
+        // Empty query — frecency-sorted items.
         if query.is_empty() {
             let scored_refs: Vec<(&LaunchItem, i64)> = self
                 .providers
                 .iter()
-                .filter(|p| p.position() != ProviderPosition::Widget)
                 .filter(|p| filter.is_active(p.provider_type()))
                 .flat_map(|p| p.items().iter())
                 .filter(|item| matches_tag_filter(item, tag_filter))
@@ -1011,9 +974,6 @@ impl ProviderManager {
 
         let mut scored_refs: Vec<(&LaunchItem, i64)> = Vec::new();
         for provider in &self.providers {
-            if provider.position() == ProviderPosition::Widget {
-                continue;
-            }
             if !filter.is_active(provider.provider_type()) {
                 continue;
             }
@@ -1092,7 +1052,7 @@ impl ProviderManager {
                         trait_icon.to_string()
                     }
                 },
-                position: provider.position().as_str().to_string(),
+                position: "normal".to_string(),
                 tab_label: provider.tab_label().map(String::from),
                 search_noun: provider.search_noun().map(String::from),
                 kind: ProviderKind::Static,
@@ -1118,7 +1078,7 @@ impl ProviderManager {
                 name: provider.name().to_string(),
                 prefix: provider.prefix().map(String::from),
                 icon: provider.icon().to_string(),
-                position: ProviderPosition::Normal.as_str().to_string(),
+                position: "normal".to_string(),
                 tab_label: provider.tab_label().map(String::from),
                 search_noun: provider.search_noun().map(String::from),
                 kind: ProviderKind::Dynamic,
@@ -1518,9 +1478,6 @@ mod tests {
         fn icon(&self) -> &str {
             "rich-icon"
         }
-        fn position(&self) -> ProviderPosition {
-            ProviderPosition::Widget
-        }
         fn priority(&self) -> u32 {
             42
         }
@@ -1547,18 +1504,11 @@ mod tests {
         let p = MockProvider::new("M", ProviderType::Application);
         assert_eq!(p.prefix(), None);
         assert_eq!(p.icon(), "application-x-addon");
-        assert_eq!(p.position(), ProviderPosition::Normal);
         assert_eq!(p.priority(), 0);
         assert_eq!(p.tab_label(), None);
         assert_eq!(p.search_noun(), None);
         assert!(p.submenu_actions("anything").is_empty());
         assert!(!p.execute_action("MOCK:anything"));
-    }
-
-    #[test]
-    fn provider_position_as_str_matches_ipc_strings() {
-        assert_eq!(ProviderPosition::Normal.as_str(), "normal");
-        assert_eq!(ProviderPosition::Widget.as_str(), "widget");
     }
 
     #[test]
@@ -1707,7 +1657,7 @@ mod tests {
         assert_eq!(d.id, "rich");
         assert_eq!(d.prefix.as_deref(), Some(":rich"));
         assert_eq!(d.icon, "rich-icon");
-        assert_eq!(d.position, "widget");
+        assert_eq!(d.position, "normal");
         assert_eq!(d.tab_label.as_deref(), Some("Rich"));
         assert_eq!(d.search_noun.as_deref(), Some("rich things"));
     }

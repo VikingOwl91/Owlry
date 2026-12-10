@@ -22,17 +22,17 @@ pub const OPEN_WITH_HINTS: &str = "Enter: open once  Shift+Enter: set as default
 
 /// Get the mode display name, resolving plugin names via IPC metadata.
 pub fn mode_name(filter: &ProviderFilter, descs: &HashMap<String, ProviderDesc>) -> String {
-    let base = filter.mode_display_name();
-    // "Plugin" is the generic fallback — resolve it to the actual name
-    if base == "Plugin" {
-        let enabled = filter.enabled_providers();
-        if enabled.len() == 1
-            && let ProviderType::Plugin(_) = &enabled[0]
-        {
-            return meta(&enabled[0], descs).tab_label;
-        }
+    if let Some(name) = filter.mode_display_name() {
+        return name.to_string();
     }
-    base.to_string()
+    // A plugin — resolve it to the actual name
+    let enabled = filter.enabled_providers();
+    if enabled.len() == 1
+        && let ProviderType::Plugin(_) = &enabled[0]
+    {
+        return meta(&enabled[0], descs).tab_label;
+    }
+    "Plugin".to_string()
 }
 
 /// Resolve display metadata for a provider, checking IPC data first.
@@ -40,6 +40,12 @@ pub fn meta(provider: &ProviderType, descs: &HashMap<String, ProviderDesc>) -> P
     let type_id = provider.to_string();
     let desc = descs.get(&type_id);
     provider_meta::resolve(provider, desc)
+}
+
+/// The search placeholder while a typed prefix (`:ssh`, `=`, …) narrows the
+/// search to `prefix`.
+pub fn prefix_placeholder(prefix: &ProviderType, descs: &HashMap<String, ProviderDesc>) -> String {
+    format!("Search {}...", meta(prefix, descs).search_noun)
 }
 
 pub fn placeholder(filter: &ProviderFilter, descs: &HashMap<String, ProviderDesc>) -> String {
@@ -97,5 +103,44 @@ pub fn tab_label(idx: usize, meta: &ProviderMeta) -> String {
         format!("{}{}", meta.tab_label, superscript)
     } else {
         meta.tab_label.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefix_placeholder_prefers_the_daemons_noun() {
+        let mut descs = HashMap::new();
+        assert_eq!(
+            prefix_placeholder(&ProviderType::Plugin("ssh".into()), &descs),
+            "Search SSH hosts..."
+        );
+        // An unknown plugin falls back to its id.
+        assert_eq!(
+            prefix_placeholder(&ProviderType::Plugin("notes".into()), &descs),
+            "Search notes..."
+        );
+
+        descs.insert(
+            "notes".to_string(),
+            ProviderDesc {
+                id: "notes".to_string(),
+                name: "Notes".to_string(),
+                prefix: Some(":notes".to_string()),
+                icon: "notes".to_string(),
+                position: "normal".to_string(),
+                tab_label: None,
+                search_noun: Some("my notes".to_string()),
+                kind: "static".to_string(),
+                item_count: None,
+                backing_program: None,
+            },
+        );
+        assert_eq!(
+            prefix_placeholder(&ProviderType::Plugin("notes".into()), &descs),
+            "Search my notes..."
+        );
     }
 }

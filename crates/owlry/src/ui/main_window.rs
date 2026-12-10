@@ -105,9 +105,8 @@ impl MainWindow {
             .build();
         header_box.add_css_class("owlry-header");
 
-        // Mode indicator label
+        // Mode indicator label (text set below, once provider names are known)
         let mode_label = Label::builder()
-            .label(filter.borrow().mode_display_name())
             .halign(gtk4::Align::Start)
             .hexpand(false)
             .build();
@@ -229,35 +228,6 @@ impl MainWindow {
 
         // Ensure search entry has focus when window is shown
         main_window.search_entry.grab_focus();
-
-        // Schedule widget refresh after window is shown (only for local backend)
-        // Widget providers (weather, media, pomodoro) may make network/dbus calls
-        // We defer this to avoid blocking startup, then re-render results
-        let backend_for_refresh = main_window.backend.clone();
-        let search_entry_for_refresh = main_window.search_entry.clone();
-        gtk4::glib::timeout_add_local_once(std::time::Duration::from_millis(50), move || {
-            backend_for_refresh.borrow_mut().refresh_widgets();
-            // Trigger UI update by emitting changed signal on search entry
-            search_entry_for_refresh.emit_by_name::<()>("changed", &[]);
-        });
-
-        // Periodic widget refresh — local backend only.
-        // In daemon mode, the daemon handles widget refresh internally;
-        // the UI gets updated data on the next user-initiated search.
-        // We do NOT re-query in daemon mode because it resets the user's
-        // scroll position and selection.
-        if !matches!(&*main_window.backend.borrow(), SearchBackend::Daemon(_)) {
-            let backend_for_auto = main_window.backend.clone();
-            let debounce_for_auto = main_window.debounce_source.clone();
-            gtk4::glib::timeout_add_local(std::time::Duration::from_secs(10), move || {
-                // Skip widget refresh while the user is actively typing.
-                if debounce_for_auto.borrow().is_some() {
-                    return gtk4::glib::ControlFlow::Continue;
-                }
-                backend_for_auto.borrow_mut().refresh_widgets();
-                gtk4::glib::ControlFlow::Continue
-            });
-        }
 
         main_window
     }

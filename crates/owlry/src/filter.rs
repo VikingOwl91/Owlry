@@ -555,27 +555,22 @@ impl ProviderFilter {
         provider
     }
 
-    /// Get display name for current mode
-    pub fn mode_display_name(&self) -> &'static str {
-        if let Some(ref prefix) = self.active_prefix {
-            return match prefix {
-                ProviderType::Application => "Apps",
-                ProviderType::Command => "Commands",
-                ProviderType::Dmenu => "dmenu",
-                ProviderType::Plugin(_) => "Plugin",
-            };
-        }
-
-        let enabled: Vec<_> = self.enabled_providers();
-        if enabled.len() == 1 {
-            match &enabled[0] {
-                ProviderType::Application => "Apps",
-                ProviderType::Command => "Commands",
-                ProviderType::Dmenu => "dmenu",
-                ProviderType::Plugin(_) => "Plugin",
-            }
-        } else {
-            "All"
+    /// Display name for the current mode: the active prefix, else the only
+    /// enabled provider, else "All". `None` for a plugin, which only its
+    /// metadata can name (see `ui::labels::mode_name`).
+    pub fn mode_display_name(&self) -> Option<&'static str> {
+        let enabled = self.enabled_providers();
+        let shown = match (&self.active_prefix, enabled.as_slice()) {
+            (Some(prefix), _) => Some(prefix),
+            (None, [only]) => Some(only),
+            (None, _) => None,
+        };
+        match shown {
+            None => Some("All"),
+            Some(ProviderType::Application) => Some("Apps"),
+            Some(ProviderType::Command) => Some("Commands"),
+            Some(ProviderType::Dmenu) => Some("dmenu"),
+            Some(ProviderType::Plugin(_)) => None,
         }
     }
 }
@@ -607,6 +602,21 @@ fn resolve_modes(args: &CliArgs, config: &Config) -> Option<(Vec<String>, bool)>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mode_display_name_follows_prefix_then_sole_provider() {
+        let mut f = ProviderFilter::from_mode_strings(&["app".into(), "cmd".into()]);
+        assert_eq!(f.mode_display_name(), Some("All"));
+        f.set_prefix(Some(ProviderType::Command));
+        assert_eq!(f.mode_display_name(), Some("Commands"));
+        f.set_prefix(Some(ProviderType::Plugin("calc".into())));
+        assert_eq!(f.mode_display_name(), None, "a plugin is named elsewhere");
+
+        let f = ProviderFilter::from_mode_strings(&["dmenu".into()]);
+        assert_eq!(f.mode_display_name(), Some("dmenu"));
+        let f = ProviderFilter::from_mode_strings(&["ssh".into()]);
+        assert_eq!(f.mode_display_name(), None);
+    }
 
     #[test]
     fn cycle_walks_all_then_each_tab_then_all() {
