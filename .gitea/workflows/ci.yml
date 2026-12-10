@@ -2,12 +2,18 @@
 # cargo audit) on main and on pull requests. A v* tag runs the same gate in
 # release.yml, so it is not repeated here. The toolchain is the one
 # rust-toolchain.toml pins.
+#
+# Every Monday (UTC) the gate runs again on main: an advisory can appear, or
+# an Arch package update can break the build, with no commit here, and
+# owlry-git builds main. A red weekly run is the reminder to act.
 name: CI
 
 on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "41 6 * * 1"
   workflow_dispatch:
 
 # The gate only reads the code.
@@ -30,7 +36,7 @@ jobs:
       - name: Install system dependencies
         run: |
           set -euo pipefail
-          pacman -Syu --noconfirm --needed git rustup cargo-audit just gtk4 gtk4-layer-shell nodejs
+          pacman -Syu --noconfirm --needed git rustup cargo-audit just jq gtk4 gtk4-layer-shell nodejs
           useradd -m builder
 
       - name: Check out repository
@@ -49,3 +55,16 @@ jobs:
             rustup show active-toolchain
             rustc --version
             just verify'
+
+      # The owner's rule: nothing from github.com/waycrate, direct or
+      # transitive. Checked by the repository each locked package names, so a
+      # crate it publishes later is caught too.
+      - name: No crates from github.com/waycrate
+        run: |
+          set -euo pipefail
+          hits=$(su builder -c 'cd "$GITHUB_WORKSPACE" && cargo metadata --format-version 1 --locked --all-features' |
+            jq -r '.packages[] | select((.repository // "") | test("github\\.com/waycrate"; "i")) | .name')
+          if [ -n "$hits" ]; then
+            echo "from github.com/waycrate: $hits"
+            exit 1
+          fi
