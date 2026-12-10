@@ -4,8 +4,8 @@
 //! launches through the same code (`crate::launch`) as the GTK client.
 //!
 //! Not here yet, against the GTK client: IME, AT-SPI, custom GTK CSS themes
-//! (only the `[appearance]` colour tokens apply), pointer input, lazy paging
-//! past `max_results`, and the selector protocol mode.
+//! (only the `[appearance]` colour tokens apply), and lazy paging past
+//! `max_results`.
 
 mod draw;
 mod model;
