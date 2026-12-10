@@ -526,4 +526,25 @@ mod tests {
         assert_eq!(newest("f", &rx), "fire");
         assert!(rx.try_recv().is_err(), "the ones passed over are gone");
     }
+
+    #[test]
+    fn a_query_passed_over_reaches_its_caller_as_cancelled() {
+        use futures_channel::oneshot;
+        let (tx, rx) = mpsc::channel();
+        let mut callers = Vec::new();
+        for q in ["f", "fi", "fir"] {
+            let (answer, caller) = oneshot::channel::<()>();
+            tx.send((q, answer)).unwrap();
+            callers.push(caller);
+        }
+        let first = rx.recv().unwrap();
+        let (q, _answer) = newest(first, &rx);
+        assert_eq!(q, "fir");
+        let [f, fi, fir] = callers.as_mut_slice() else {
+            unreachable!()
+        };
+        assert!(f.try_recv().is_err(), "the first was passed over");
+        assert!(fi.try_recv().is_err(), "so was the second");
+        assert_eq!(fir.try_recv(), Ok(None), "the newest still waits");
+    }
 }
