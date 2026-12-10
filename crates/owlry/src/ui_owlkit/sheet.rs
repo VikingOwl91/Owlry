@@ -14,40 +14,45 @@ use crate::providers::{ItemActivation, ItemSource, LaunchItem, ProviderType};
 /// A tile: the launcher window at scale 1.
 const TILE: (u32, u32) = (600, 440);
 
-/// What every tile shows: "te" typed, four results, the first selected.
+/// What every tile shows: "te" typed, four results, the first selected, the
+/// applications with tags as their desktop entries give them.
 fn results() -> Vec<LaunchItem> {
-    let item = |name: &str, description: &str, icon: Option<&str>, provider| LaunchItem {
-        id: name.to_lowercase(),
-        name: name.into(),
-        description: Some(description.into()),
-        icon: icon.map(Into::into),
-        provider,
-        command: String::new(),
-        terminal: false,
-        activation: ItemActivation::Launch,
-        tags: Vec::new(),
-        source: ItemSource::Core,
-    };
+    let item =
+        |name: &str, description: &str, icon: Option<&str>, provider, tags: &[&str]| LaunchItem {
+            id: name.to_lowercase(),
+            name: name.into(),
+            description: Some(description.into()),
+            icon: icon.map(Into::into),
+            provider,
+            command: String::new(),
+            terminal: false,
+            activation: ItemActivation::Launch,
+            tags: tags.iter().map(|t| t.to_string()).collect(),
+            source: ItemSource::Core,
+        };
     vec![
         item(
             "Terminal",
             "Use the command line",
             Some("utilities-terminal"),
             ProviderType::Application,
+            &["system", "terminalemulator"],
         ),
         item(
             "Text Editor",
             "Edit text files",
             Some("accessories-text-editor"),
             ProviderType::Application,
+            &["utility", "texteditor"],
         ),
         item(
             "System Monitor",
             "View current processes and monitor system state",
             Some("utilities-system-monitor"),
             ProviderType::Application,
+            &["system", "monitor", "gtk"],
         ),
-        item("tee", "Run tee", None, ProviderType::Command),
+        item("tee", "Run tee", None, ProviderType::Command, &[]),
     ]
 }
 
