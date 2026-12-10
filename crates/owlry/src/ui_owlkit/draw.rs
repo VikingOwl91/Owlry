@@ -10,8 +10,8 @@ use owlkit::icons::Icons;
 use owlkit::kit::{self, Fonts, Input, Memory, TextField, Ui};
 use owlkit::text::{self, Align, Line, Lines, Public, Style, Text};
 use owlkit::tiny_skia::{
-    self, Color, FillRule, FilterQuality, Mask, Paint, Path, PathBuilder, PixmapPaint, Stroke,
-    Transform,
+    self, Color, FillRule, FilterQuality, Mask, Paint, Path, PathBuilder, Pixmap, PixmapPaint,
+    PremultipliedColorU8, Stroke, Transform,
 };
 
 use super::model::{Model, Part};
@@ -659,6 +659,7 @@ fn tags(
 
 /// The row's icon, as the GTK row picks it: `text:` and emoji as text, a
 /// path as a file, a name from the icon theme, else the provider's default.
+/// A `-symbolic` icon takes the text's colour, as in GTK.
 fn icon_of(p: &mut Canvas<'_>, painter: &mut Painter, pen: &Pen<'_>, item: &LaunchItem, r: Rect) {
     let name = match item.icon.as_deref().map(icon::kind) {
         Some(IconKind::Text(t)) => {
@@ -678,14 +679,28 @@ fn icon_of(p: &mut Canvas<'_>, painter: &mut Painter, pen: &Pen<'_>, item: &Laun
         Some(IconKind::Path(t) | IconKind::Name(t)) => t,
     };
     let px = r.width.round() as u32;
-    // The cache's own pixmap, not a copy of it per row and frame.
-    let Some(pixmap) = painter.icons.get_shared(name, px) else {
-        return;
+    // A `-symbolic` icon (every provider default is one) is a copy in the
+    // text's colour; any other is the cache's own pixmap, not a copy of it
+    // per row and frame.
+    let (tinted, shared);
+    let pixmap = if name.ends_with("-symbolic") {
+        let Some(mut icon) = painter.icons.get(name, px) else {
+            return;
+        };
+        tint(&mut icon, pen.pal.text);
+        tinted = icon;
+        tinted.as_ref()
+    } else {
+        let Some(icon) = painter.icons.get_shared(name, px) else {
+            return;
+        };
+        shared = icon;
+        (*shared).as_ref()
     };
     p.pixmap.draw_pixmap(
         r.x as i32 - p.x,
         r.y as i32 - p.y,
-        (*pixmap).as_ref(),
+        pixmap,
         &PixmapPaint {
             quality: FilterQuality::Bilinear,
             ..PixmapPaint::default()
@@ -713,6 +728,25 @@ fn badges_width(widths: &[f32], (after_name, between): (f32, f32)) -> f32 {
         return 0.0;
     }
     after_name + between * (widths.len() - 1) as f32 + widths.iter().sum::<f32>()
+}
+
+/// Paints every pixel of `icon` in `c`, keeping how much of it the icon
+/// covers: a symbolic icon recoloured, as GTK recolours one.
+fn tint(icon: &mut Pixmap, c: Color) {
+    let c = c.premultiply().to_color_u8();
+    for px in icon.pixels_mut() {
+        let cover = u16::from(px.alpha());
+        let scale = |v: u8| ((u16::from(v) * cover + 127) / 255) as u8;
+        // `c` is premultiplied, so each channel stays within the alpha.
+        if let Some(t) = PremultipliedColorU8::from_rgba(
+            scale(c.red()),
+            scale(c.green()),
+            scale(c.blue()),
+            scale(c.alpha()),
+        ) {
+            *px = t;
+        }
+    }
 }
 
 fn with_alpha(c: Color, a: f32) -> Color {
@@ -861,6 +895,21 @@ mod tests {
         assert_eq!(badges_kept(&widths, 60.0, 120.0, gaps), 1);
         assert_eq!(badges_kept(&widths, 60.0, 100.0, gaps), 0);
         assert_eq!(badges_kept(&[], 60.0, 300.0, gaps), 0);
+    }
+
+    #[test]
+    fn a_tinted_icon_takes_the_colour_and_keeps_its_cover() {
+        let mut icon = Pixmap::new(3, 1).unwrap();
+        let grey = |a| PremultipliedColorU8::from_rgba(a / 4, a / 4, a / 4, a).unwrap();
+        icon.pixels_mut()
+            .copy_from_slice(&[grey(0), grey(128), grey(255)]);
+        tint(&mut icon, Color::from_rgba8(255, 0, 100, 255));
+        let px: Vec<_> = icon
+            .pixels()
+            .iter()
+            .map(|p| (p.red(), p.green(), p.blue(), p.alpha()))
+            .collect();
+        assert_eq!(px, [(0, 0, 0, 0), (128, 0, 50, 128), (255, 0, 100, 255)]);
     }
 
     #[test]
