@@ -24,16 +24,9 @@ impl MainWindow {
             return;
         };
 
-        let filename = std::path::Path::new(file_path)
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| file_path.to_string());
-
         {
             let mut state = submenu_state.borrow_mut();
             state.active = true;
-            state.service_name = String::new();
-            state.display_name = format!("Open “{}” with…", filename);
             state.items = apps.clone();
             state.saved_search = search_entry.text().to_string();
             state.open_with = Some(ctx);

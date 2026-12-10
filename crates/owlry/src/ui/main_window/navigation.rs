@@ -64,8 +64,6 @@ impl MainWindow {
         {
             let mut state = submenu_state.borrow_mut();
             state.active = true;
-            state.service_name = String::new(); // No longer specific to services
-            state.display_name = display_name.clone();
             state.items = actions.clone();
             state.saved_search = search_entry.text().to_string();
             state.open_with = None; // regular action submenu, not a picker

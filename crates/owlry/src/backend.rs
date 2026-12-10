@@ -387,20 +387,19 @@ impl SearchBackend {
     }
 
     /// Query submenu actions for a plugin item.
-    /// Returns (display_name, actions) if available.
+    /// Returns the actions if available.
     pub fn query_submenu_actions(
         &mut self,
         plugin_id: &str,
         data: &str,
-        display_name: &str,
-    ) -> Option<(String, Vec<LaunchItem>)> {
+    ) -> Option<Vec<LaunchItem>> {
         match self {
             SearchBackend::Daemon(handle) => match handle.client.lock() {
                 Ok(mut client) => match client.submenu(plugin_id, data) {
                     Ok(items) if !items.is_empty() => {
                         let actions: Vec<LaunchItem> =
                             items.into_iter().map(result_to_launch_item).collect();
-                        Some((display_name.to_string(), actions))
+                        Some(actions)
                     }
                     Ok(_) => None,
                     Err(e) => {
@@ -414,7 +413,7 @@ impl SearchBackend {
                 }
             },
             SearchBackend::Local { providers, .. } => {
-                providers.query_submenu_actions(plugin_id, data, display_name)
+                providers.query_submenu_actions(plugin_id, data)
             }
         }
     }

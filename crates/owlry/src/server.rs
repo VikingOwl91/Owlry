@@ -894,8 +894,8 @@ impl Server {
                 let Ok(pm_guard) = pm.read() else {
                     return lock_poisoned("provider");
                 };
-                match pm_guard.query_submenu_actions(plugin_id, data, plugin_id) {
-                    Some((_name, actions)) => Response::SubmenuItems {
+                match pm_guard.query_submenu_actions(plugin_id, data) {
+                    Some(actions) => Response::SubmenuItems {
                         items: actions
                             .into_iter()
                             .map(|item| launch_item_to_result(item, 0))

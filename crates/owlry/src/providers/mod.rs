@@ -1170,12 +1170,7 @@ impl ProviderManager {
     ///
     /// Called when a user selects a typed submenu item. The provider's
     /// `submenu_actions(data)` is invoked to produce the action list.
-    pub fn query_submenu_actions(
-        &self,
-        plugin_id: &str,
-        data: &str,
-        display_name: &str,
-    ) -> Option<(String, Vec<LaunchItem>)> {
+    pub fn query_submenu_actions(&self, plugin_id: &str, data: &str) -> Option<Vec<LaunchItem>> {
         #[cfg(feature = "dev-logging")]
         debug!(
             "[Submenu] Querying provider '{}' with data: {}",
@@ -1190,7 +1185,7 @@ impl ProviderManager {
             if matches {
                 let actions = provider.submenu_actions(data);
                 if !actions.is_empty() {
-                    return Some((display_name.to_string(), actions));
+                    return Some(actions);
                 }
             }
         }
@@ -1731,13 +1726,12 @@ mod tests {
         };
         let pm = ProviderManager::new(vec![Box::new(prov)], Vec::new());
 
-        let result = pm.query_submenu_actions("uuctl", "foo.service", "foo");
+        let result = pm.query_submenu_actions("uuctl", "foo.service");
         assert!(
             result.is_some(),
             "expected Some when provider matches and returns actions"
         );
-        let (display, actions) = result.unwrap();
-        assert_eq!(display, "foo");
+        let actions = result.unwrap();
         assert_eq!(actions.len(), 1);
         assert_eq!(actions[0].name, "Start service");
     }
@@ -1751,10 +1745,7 @@ mod tests {
             action_handled_for: None,
         };
         let pm = ProviderManager::new(vec![Box::new(prov)], Vec::new());
-        assert!(
-            pm.query_submenu_actions("does-not-exist", "data", "name")
-                .is_none()
-        );
+        assert!(pm.query_submenu_actions("does-not-exist", "data").is_none());
     }
 
     #[test]
@@ -1766,7 +1757,7 @@ mod tests {
             action_handled_for: None,
         };
         let pm = ProviderManager::new(vec![Box::new(prov)], Vec::new());
-        assert!(pm.query_submenu_actions("uuctl", "data", "name").is_none());
+        assert!(pm.query_submenu_actions("uuctl", "data").is_none());
     }
 
     #[test]
@@ -1974,7 +1965,7 @@ mod tests {
         let pm = ProviderManager::new(Vec::new(), Vec::new());
         assert_eq!(pm.available_providers().len(), 0);
         assert!(!pm.execute_plugin_action("ANYTHING:foo"));
-        assert!(pm.query_submenu_actions("anything", "data", "n").is_none());
+        assert!(pm.query_submenu_actions("anything", "data").is_none());
     }
 
     /// A program name that cannot plausibly exist on PATH, so "absent" is a
