@@ -6,10 +6,10 @@
 
 use std::time::Duration;
 
-use owlkit::Rect;
-use owlkit::canvas::{Canvas, swap_red_blue};
+use owlkit::canvas::Canvas;
+use owlkit::frame;
 use owlkit::scale::{self, Fractional, Scale, ScaleHandler, Scaler};
-use owlkit::tiny_skia::Pixmap;
+use owlkit::{Damage, Rect, Region};
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState, FrameCallbackData};
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::reexports::calloop::futures::Scheduler;
@@ -32,7 +32,7 @@ use smithay_client_toolkit::shell::wlr_layer::{
     Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
     LayerSurfaceConfigure,
 };
-use smithay_client_toolkit::shm::slot::SlotPool;
+use smithay_client_toolkit::shm::slot::{Buffer, SlotPool};
 use smithay_client_toolkit::shm::{Shm, ShmHandler};
 use smithay_client_toolkit::{delegate_dispatch2, delegate_registry, registry_handlers};
 use wayland_client::globals::registry_queue_init;
@@ -124,11 +124,12 @@ impl Ground {
     }
 }
 
-/// The last frame painted, kept so the next repaints only what changed.
-struct Kept {
-    pixmap: Pixmap,
-    scale: Scale,
+/// What the frame on screen shows, at what size and scale: the next frame
+/// repaints only the parts that differ from it.
+struct Shown {
     look: Look,
+    size: (u32, u32),
+    scale: Scale,
 }
 
 /// A finished daemon query: the search's number, and its results.
@@ -169,7 +170,10 @@ struct App {
     dirty: bool,
     painter: Painter,
     model: Model,
-    kept: Option<Kept>,
+    /// The surface's shm buffers, each with what it lacks of the frame on
+    /// screen.
+    buffers: frame::Kept<Buffer>,
+    shown: Option<Shown>,
     ground: Option<Ground>,
     queries: Scheduler<Answer>,
     debounce: Option<RegistrationToken>,
@@ -264,7 +268,8 @@ pub fn run(model: Model, painter: Painter) -> Result<i32, String> {
         dirty: false,
         painter,
         model,
-        kept: None,
+        buffers: frame::Kept::default(),
+        shown: None,
         ground: None,
         queries,
         debounce: None,
@@ -299,143 +304,129 @@ impl App {
         let rows = draw::Layout::of(self.scale.factor(), (w, h)).rows;
         self.model.keep_selected_in_view(rows);
         let look = self.model.look();
-        let bands = self.bands(&look, size);
-        if bands.is_empty() {
-            return;
+        let damage = self.damage(&look, size);
+        if damage != Damage::None {
+            self.present(damage, look, size);
         }
-        self.paint(&bands, size);
-        if let Some(kept) = &mut self.kept {
-            kept.look = look;
-        }
-        self.present(&bands, size);
     }
 
-    /// The rows to repaint: the bands of the parts that changed since the
-    /// kept frame; all of a new size or scale, on a new kept frame (and all
-    /// of every frame when the bench asks for full repaints).
-    fn bands(&mut self, look: &Look, (w, h): (u32, u32)) -> Vec<(u32, u32)> {
-        if crate::bench::full_repaint() {
-            self.invalidate();
-        }
+    /// What changed since the frame on screen: the bands of the parts that
+    /// differ, as one region of whole rows; everything at the first frame,
+    /// at a new size or scale, and on every frame when the bench asks for
+    /// full repaints.
+    fn damage(&self, look: &Look, (w, h): (u32, u32)) -> Damage {
+        let shown = self.shown.as_ref().filter(|shown| {
+            shown.size == (w, h) && shown.scale == self.scale && !crate::bench::full_repaint()
+        });
+        let Some(shown) = shown else {
+            return Damage::Full;
+        };
         let s = self.scale.factor();
-        match &self.kept {
-            Some(k) if (k.pixmap.width(), k.pixmap.height()) == (w, h) && k.scale == self.scale => {
-                let l = draw::Layout::of(s, (w as f32, h as f32));
-                let reach = draw::REACH * s;
-                // The panel's corners are painted whole: tiny-skia cuts a
-                // curve at the canvas's edge, and a corner cut at a band's
-                // edge comes out a shade off the one around it.
-                let radius = self.model.config.appearance.border_radius as f32 * s;
-                let corners = l.corner_rows(radius, s, h);
-                // A row's own fills and text stay inside it, and a band
-                // reaching into its neighbour would cut the neighbour's
-                // rounded fill: rows go without the reach.
-                let reach_of = |part| match part {
-                    Part::Row(_) => 0.0,
-                    _ => reach,
-                };
-                merge(
-                    look.changed(&k.look)
-                        .filter_map(|part| Some((l.of_part(part)?, reach_of(part))))
-                        .map(|(r, reach)| whole_corners(band(r, reach, h), corners, h))
-                        .collect(),
-                )
-            }
-            _ => {
-                let Some(pixmap) = Pixmap::new(w, h) else {
-                    return Vec::new();
-                };
-                self.kept = Some(Kept {
-                    pixmap,
-                    scale: self.scale,
-                    look: Look::default(),
-                });
-                vec![(0, h)]
-            }
-        }
+        let l = draw::Layout::of(s, (w as f32, h as f32));
+        let reach = draw::REACH * s;
+        // The panel's corners are painted whole: tiny-skia cuts a curve at
+        // the canvas's edge, and a corner cut at a band's edge comes out a
+        // shade off the one around it.
+        let radius = self.model.config.appearance.border_radius as f32 * s;
+        let corners = l.corner_rows(radius, s, h);
+        // A row's own fills and text stay inside it, and a band reaching
+        // into its neighbour would cut the neighbour's rounded fill: rows go
+        // without the reach.
+        let reach_of = |part| match part {
+            Part::Row(_) => 0.0,
+            _ => reach,
+        };
+        let (y0, y1) = look
+            .changed(&shown.look)
+            .filter_map(|part| Some((l.of_part(part)?, reach_of(part))))
+            .map(|(r, reach)| whole_corners(band(r, reach, h), corners, h))
+            .fold((h, 0), |(a, b), (y0, y1)| (a.min(y0), b.max(y1)));
+        Damage::of(Region {
+            x: 0,
+            y: y0,
+            width: w,
+            height: y1.saturating_sub(y0),
+        })
     }
 
-    /// Paints `bands` of the kept frame, each from the empty panel's rows
-    /// (or from nothing, with the panel painted, when the bench asks).
-    fn paint(&mut self, bands: &[(u32, u32)], (w, h): (u32, u32)) {
+    /// Paints what `damage` and the buffer it goes into lack, each band from
+    /// the empty panel's rows (or from nothing, with the panel painted, when
+    /// the bench asks), and commits the buffer. A frame that does not go out
+    /// leaves the next to repaint whole.
+    fn present(&mut self, damage: Damage, look: Look, (w, h): (u32, u32)) {
+        let format = *self
+            .format
+            .get_or_insert_with(|| owlkit::frame::format(self.shm.formats()));
+        let pool = &mut self.pool;
+        let slot = self.buffers.take(
+            w,
+            h,
+            |b| !b.slot().has_active_buffers(),
+            || match pool.create_buffer(w as i32, h as i32, w as i32 * 4, format) {
+                Ok((buffer, _)) => Some(buffer),
+                Err(e) => {
+                    log::warn!("no shm buffer for {w}x{h}: {e}");
+                    None
+                }
+            },
+        );
+        let Some(slot) = slot else {
+            self.shown = None;
+            return;
+        };
+        let Some(region) = self.buffers.repaint(slot, damage) else {
+            return;
+        };
         let with_panel = crate::bench::full_repaint();
         if !with_panel && self.ground.as_ref().map(|g| g.key) != Some((w, h, self.scale)) {
             self.ground = Some(ground_of(&self.model, self.scale, (w, h)));
         }
-        let ground = self.ground.as_ref().filter(|_| !with_panel);
-        let Some(kept) = self.kept.as_mut() else {
+        // The ground is whole rows; owlry's regions are too.
+        let ground = (self.ground.as_ref()).filter(|_| !with_panel && region.width == w);
+        let buffer = self.buffers.buffer(slot);
+        let Some(data) = buffer.canvas(&mut self.pool) else {
+            self.shown = None;
             return;
         };
-        let s = self.scale.factor();
-        let stride = w as usize * 4;
-        for &(y0, y1) in bands {
-            let rows = &mut kept.pixmap.data_mut()[y0 as usize * stride..y1 as usize * stride];
-            match ground {
-                Some(g) => g.fill(rows, y0, stride),
-                None => rows.fill(0),
+        let (painter, model, s) = (&mut self.painter, &mut self.model, self.scale.factor());
+        let painted = frame::paint_region(data, w, h, format, region, |canvas| {
+            if let Some(g) = ground {
+                g.fill(canvas.pixmap.data_mut(), region.y, w as usize * 4);
             }
-            if let Some(mut canvas) = Canvas::over(rows, w, y1 - y0, 0, y0 as i32) {
-                draw::frame(
-                    &mut canvas,
-                    &mut self.painter,
-                    &mut self.model,
-                    s,
-                    (w as f32, h as f32),
-                    ground.is_none(),
-                );
-            }
-        }
-    }
-
-    /// Puts the kept frame in a buffer, damages `bands`, and commits. A
-    /// frame that does not go out invalidates the kept one: the next starts
-    /// over.
-    fn present(&mut self, bands: &[(u32, u32)], (w, h): (u32, u32)) {
-        let format = *self
-            .format
-            .get_or_insert_with(|| owlkit::frame::format(self.shm.formats()));
-        let Some(kept) = &self.kept else {
-            return;
-        };
-        let Ok((buffer, data)) = self
-            .pool
-            .create_buffer(w as i32, h as i32, w as i32 * 4, format)
-        else {
-            log::warn!("no shm buffer for {w}x{h}");
-            self.invalidate();
-            return;
-        };
-        // A slot holds an older frame: the whole kept frame goes in.
-        let frame = kept.pixmap.data();
-        let Some(data) = data.get_mut(..frame.len()) else {
-            self.invalidate();
-            return;
-        };
-        data.copy_from_slice(frame);
-        if format == wl_shm::Format::Argb8888 {
-            swap_red_blue(data);
-        }
+            draw::frame(
+                canvas,
+                painter,
+                model,
+                s,
+                (w as f32, h as f32),
+                ground.is_none(),
+            );
+        });
         let surface = self.layer.wl_surface();
-        scale::apply(surface, self.scaler.as_ref(), self.scale, self.size);
-        for &(y0, y1) in bands {
-            surface.damage_buffer(0, y0 as i32, w as i32, (y1 - y0) as i32);
-        }
-        if buffer.attach_to(surface).is_err() {
-            self.invalidate();
+        if painted.is_none() || buffer.attach_to(surface).is_err() {
+            self.shown = None;
             return;
         }
+        scale::apply(surface, self.scaler.as_ref(), self.scale, self.size);
+        surface.damage_buffer(
+            region.x as i32,
+            region.y as i32,
+            region.width as i32,
+            region.height as i32,
+        );
         surface.frame(&self.qh, FrameCallbackData(surface.clone()));
         self.layer.commit();
         self.frame_pending = true;
+        self.buffers.shown(slot, damage);
+        self.shown = Some(Shown {
+            look,
+            size: (w, h),
+            scale: self.scale,
+        });
         if crate::bench::should_exit_after_paint() {
             let _ = self.conn.flush();
             std::process::exit(0);
         }
-    }
-
-    /// Forgets the kept frame: the next frame is painted whole.
-    fn invalidate(&mut self) {
-        self.kept = None;
     }
 
     fn after(&mut self, after: After) {
@@ -585,20 +576,6 @@ fn whole_corners((y0, y1): (u32, u32), (top, bottom): (u32, u32), h: u32) -> (u3
         if y0 < top { 0 } else { y0 },
         if y1 > bottom { h } else { y1 },
     )
-}
-
-/// `bands` sorted, the ones that overlap or touch joined, the empty dropped.
-fn merge(mut bands: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
-    bands.retain(|(y0, y1)| y1 > y0);
-    bands.sort_unstable();
-    let mut out: Vec<(u32, u32)> = Vec::with_capacity(bands.len());
-    for (y0, y1) in bands {
-        match out.last_mut() {
-            Some(last) if y0 <= last.1 => last.1 = last.1.max(y1),
-            _ => out.push((y0, y1)),
-        }
-    }
-    out
 }
 
 /// A key press as the model's command: the field's keys, as owlkit's
@@ -1017,6 +994,7 @@ owlkit::delegate_scale!(App);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use owlkit::tiny_skia::Pixmap;
 
     fn press(keysym: Keysym, utf8: Option<&str>) -> KeyEvent {
         KeyEvent {
@@ -1028,7 +1006,7 @@ mod tests {
     }
 
     #[test]
-    fn bands_cover_whole_pixels_and_join() {
+    fn bands_cover_whole_pixels() {
         let r = Rect {
             x: 0.0,
             y: 10.4,
@@ -1037,10 +1015,6 @@ mod tests {
         };
         assert_eq!(band(r, 2.0, 100), (8, 17));
         assert_eq!(band(r, 20.0, 16), (0, 16), "clamped to the frame");
-        assert_eq!(
-            merge(vec![(30, 40), (5, 10), (10, 12), (35, 50), (60, 60)]),
-            vec![(5, 12), (30, 50)]
-        );
         assert_eq!(whole_corners((26, 60), (30, 600), 650), (0, 60));
         assert_eq!(whole_corners((40, 60), (30, 600), 650), (40, 60));
         assert_eq!(whole_corners((590, 610), (30, 600), 650), (590, 650));
