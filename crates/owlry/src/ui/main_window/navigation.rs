@@ -77,18 +77,7 @@ impl MainWindow {
             .set_placeholder_text(Some(&crate::ui::labels::actions_placeholder(&display_name)));
 
         // Display actions
-        results_list.remove_all();
-
-        for item in &actions {
-            let row = ResultRow::new(item, "");
-            results_list.append(&row);
-        }
-
-        if let Some(first_row) = results_list.row_at_index(0) {
-            results_list.select_row(Some(&first_row));
-        }
-
-        *current_results.borrow_mut() = actions;
+        Self::show_results(results_list, current_results, actions, "");
     }
 
     /// Exit submenu mode

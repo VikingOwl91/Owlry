@@ -1,4 +1,3 @@
-use super::results::INITIAL_RESULTS;
 use super::*;
 use crate::launch::{self, HandlerResolution};
 use crate::ui::labels;
@@ -9,7 +8,15 @@ const SEARCH_DEBOUNCE_MS: u64 = 50;
 
 impl MainWindow {
     pub(super) fn setup_signals(&self) {
-        // Search input handling with prefix detection and debouncing
+        self.connect_search_changed();
+        self.connect_search_activate();
+        self.connect_filter_buttons();
+        self.setup_keyboard_navigation();
+        self.connect_row_activated();
+    }
+
+    /// Search input handling with prefix detection and debouncing.
+    fn connect_search_changed(&self) {
         let backend = self.backend.clone();
         let results_list = self.results_list.clone();
         let config = self.config.clone();
@@ -38,18 +45,7 @@ impl MainWindow {
                     .collect();
 
                 // Clear and repopulate
-                results_list.remove_all();
-
-                for item in &filtered {
-                    let row = ResultRow::new(item, "");
-                    results_list.append(&row);
-                }
-
-                if let Some(first_row) = results_list.row_at_index(0) {
-                    results_list.select_row(Some(&first_row));
-                }
-
-                *current_results.borrow_mut() = filtered;
+                Self::show_results(&results_list, &current_results, filtered, "");
                 return;
             }
 
@@ -133,25 +129,14 @@ impl MainWindow {
                                     return;
                                 }
                                 let paint_t = std::time::Instant::now();
-                                results_list_cb.remove_all();
-
-                                let items = result.items;
-                                let initial_count = INITIAL_RESULTS.min(items.len());
-
-                                for item in items.iter().take(initial_count) {
-                                    let row = ResultRow::new(item, &query_for_highlight);
-                                    results_list_cb.append(&row);
-                                }
-
-                                if let Some(first_row) = results_list_cb.row_at_index(0) {
-                                    results_list_cb.select_row(Some(&first_row));
-                                }
-
-                                *current_results_cb.borrow_mut() = items[..initial_count].to_vec();
-                                let mut lazy = lazy_state_cb.borrow_mut();
-                                lazy.all_results = items;
-                                lazy.displayed_count = initial_count;
-                                lazy.query = query_for_highlight;
+                                let initial_count = Self::show_results_paged(
+                                    &results_list_cb,
+                                    &current_results_cb,
+                                    &lazy_state_cb,
+                                    result.items,
+                                    &query_for_highlight,
+                                );
+                                lazy_state_cb.borrow_mut().query = query_for_highlight;
                                 crate::bench::results_shown(&raw_text_at_dispatch);
                                 log::debug!(
                                     "search: paint {} rows +{:.1?} | total dispatch→paint +{:.1?}",
@@ -171,32 +156,24 @@ impl MainWindow {
                             tag.as_deref(),
                         );
 
-                        results_list.remove_all();
-
-                        let initial_count = INITIAL_RESULTS.min(results.len());
-
-                        for item in results.iter().take(initial_count) {
-                            let row = ResultRow::new(item, &query_str);
-                            results_list.append(&row);
-                        }
-
-                        if let Some(first_row) = results_list.row_at_index(0) {
-                            results_list.select_row(Some(&first_row));
-                        }
-
-                        *current_results.borrow_mut() = results[..initial_count].to_vec();
-                        let mut lazy = lazy_state.borrow_mut();
-                        lazy.all_results = results;
-                        lazy.query = query_str;
-                        lazy.displayed_count = initial_count;
+                        Self::show_results_paged(
+                            &results_list,
+                            &current_results,
+                            &lazy_state,
+                            results,
+                            &query_str,
+                        );
+                        lazy_state.borrow_mut().query = query_str;
                     }
                 },
             );
 
             *debounce_source.borrow_mut() = Some(source_id);
         });
+    }
 
-        // Entry activate signal (Enter key in search entry)
+    /// Entry activate signal (Enter key in search entry).
+    fn connect_search_activate(&self) {
         let results_list_for_activate = self.results_list.clone();
         let current_results_for_activate = self.current_results.clone();
         let config_for_activate = self.config.clone();
@@ -233,105 +210,38 @@ impl MainWindow {
             // Handle the case where we have a selected item
             if let Some(row) = selected {
                 let index = row.index() as usize;
-                let results = current_results_for_activate.borrow();
-                if let Some(item) = results.get(index) {
-                    // `--print`: write the item's text and leave, instead of
-                    // running, opening a submenu or an action.
-                    if print_mode_for_activate {
-                        match launch::print_selection(
-                            item,
-                            &config_for_activate.borrow(),
-                            &backend_for_activate,
-                        ) {
-                            Ok(()) => std::process::exit(0),
-                            Err(message) => {
-                                log::warn!("{message}");
-                                crate::notify::notify("Nothing to print", &message);
-                                return;
-                            }
+                // `--print`: write the item's text and leave, instead of
+                // running, opening a submenu or an action.
+                if print_mode_for_activate
+                    && let Some(item) = current_results_for_activate.borrow().get(index)
+                {
+                    match launch::print_selection(
+                        item,
+                        &config_for_activate.borrow(),
+                        &backend_for_activate,
+                    ) {
+                        Ok(()) => std::process::exit(0),
+                        Err(message) => {
+                            log::warn!("{message}");
+                            crate::notify::notify("Nothing to print", &message);
+                            return;
                         }
                     }
+                }
 
-                    // "Open with…" picker is active: the selected row is an
-                    // application. Plain Enter opens the file once (no persist).
-                    if let Some(ctx) = submenu_state_for_activate.borrow().open_with.clone() {
-                        let app = item.clone();
-                        drop(results);
-                        launch::pick_application(&app, &ctx, false, &config_for_activate.borrow());
-                        if is_dmenu_mode_for_activate {
-                            std::process::exit(0);
-                        }
-                        window_for_activate.close();
-                        return;
-                    }
-
-                    // A file whose type has no associated application: offer the
-                    // picker instead of the silent notify-only fallback.
-                    if let Some(path) = launch::filesearch_open_path(item)
-                        && matches!(
-                            launch::resolve_default_handler(&path),
-                            HandlerResolution::NoAssociation
-                        )
-                    {
-                        drop(results);
-                        Self::enter_open_with_picker(
-                            &backend_for_activate,
-                            &config_for_activate.borrow(),
-                            &submenu_state_for_activate,
-                            &results_list_for_activate,
-                            &current_results_for_activate,
-                            &mode_label_for_activate,
-                            &hints_label_for_activate,
-                            &search_entry_for_activate,
-                            &path,
-                        );
-                        return;
-                    }
-
-                    let submenu_result = if let Some(request) = submenu::request_for_item(item) {
-                        let display_name = item.name.clone();
-                        drop(results);
-                        backend_for_activate
-                            .borrow_mut()
-                            .query_submenu_actions(&request.provider_id, &request.data)
-                            .map(|actions| (display_name, actions))
-                    } else {
-                        None
-                    };
-
-                    if let Some((display_name, actions)) = submenu_result {
-                        Self::enter_submenu(
-                            &submenu_state_for_activate,
-                            &results_list_for_activate,
-                            &current_results_for_activate,
-                            &mode_label_for_activate,
-                            &hints_label_for_activate,
-                            &search_entry_for_activate,
-                            display_name,
-                            actions,
-                        );
-                    } else {
-                        // Not a submenu item - execute the command
-                        let results = current_results_for_activate.borrow();
-                        if let Some(item) = results.get(index).cloned() {
-                            drop(results);
-                            let should_close = launch::handle_item_action(
-                                &item,
-                                &config_for_activate.borrow(),
-                                &backend_for_activate,
-                            );
-                            if should_close {
-                                // In dmenu mode, exit with success code
-                                if is_dmenu_mode_for_activate {
-                                    std::process::exit(0);
-                                }
-                                window_for_activate.close();
-                            } else {
-                                // Trigger search refresh for updated widget state
-                                entry.emit_by_name::<()>("changed", &[]);
-                            }
-                        }
-                    }
+                if Self::activate_result(
+                    index,
+                    &backend_for_activate,
+                    &config_for_activate,
+                    &submenu_state_for_activate,
+                    &results_list_for_activate,
+                    &current_results_for_activate,
+                    &mode_label_for_activate,
+                    &hints_label_for_activate,
+                    &search_entry_for_activate,
+                    &window_for_activate,
+                    is_dmenu_mode_for_activate,
+                ) {
                     return;
                 }
             }
@@ -345,8 +255,10 @@ impl MainWindow {
                 }
             }
         });
+    }
 
-        // Filter button signals
+    /// Filter button signals.
+    fn connect_filter_buttons(&self) {
         for (provider_type, button) in self.filter_buttons.borrow().iter() {
             let filter = self.filter.clone();
             let search_entry = self.search_entry.clone();
@@ -369,10 +281,10 @@ impl MainWindow {
                 search_entry.emit_by_name::<()>("changed", &[]);
             });
         }
+    }
 
-        self.setup_keyboard_navigation();
-
-        // Double-click to launch
+    /// Double-click to launch.
+    fn connect_row_activated(&self) {
         let current_results = self.current_results.clone();
         let config = self.config.clone();
         let backend = self.backend.clone();
@@ -384,81 +296,129 @@ impl MainWindow {
         let search_entry = self.search_entry.clone();
 
         self.results_list.connect_row_activated(move |_list, row| {
-            let index = row.index() as usize;
+            // Unlike Enter, a double-click never exits the process in dmenu
+            // mode: a finished item only closes the window.
+            Self::activate_result(
+                row.index() as usize,
+                &backend,
+                &config,
+                &submenu_state,
+                &results_list_for_click,
+                &current_results,
+                &mode_label,
+                &hints_label,
+                &search_entry,
+                &window,
+                false,
+            );
+        });
+    }
+
+    /// Activate the result at `index`, as Enter and a double-click both do.
+    /// Inside the "Open with…" picker the row's application opens the file
+    /// once (no persistence); a file whose type has no associated application
+    /// opens the picker; an item with a submenu opens it; any other item runs
+    /// its action, and the search refreshes if the window stays open.
+    ///
+    /// With `exit_in_dmenu` (Enter in dmenu mode) a finished item exits the
+    /// process with 0 instead of only closing the window.
+    ///
+    /// Returns `false` only when there is no result at `index`.
+    #[allow(clippy::too_many_arguments)]
+    fn activate_result(
+        index: usize,
+        backend: &Rc<RefCell<SearchBackend>>,
+        config: &Rc<RefCell<Config>>,
+        submenu_state: &Rc<RefCell<SubmenuState>>,
+        results_list: &ListBox,
+        current_results: &Rc<RefCell<Vec<LaunchItem>>>,
+        mode_label: &Label,
+        hints_label: &Label,
+        search_entry: &Entry,
+        window: &ApplicationWindow,
+        exit_in_dmenu: bool,
+    ) -> bool {
+        let results = current_results.borrow();
+        let Some(item) = results.get(index) else {
+            return false;
+        };
+
+        // "Open with…" picker is active: the selected row is an
+        // application. Open the file with it once (no persist).
+        if let Some(ctx) = submenu_state.borrow().open_with.clone() {
+            let app = item.clone();
+            drop(results);
+            launch::pick_application(&app, &ctx, false, &config.borrow());
+            if exit_in_dmenu {
+                std::process::exit(0);
+            }
+            window.close();
+            return true;
+        }
+
+        // A file whose type has no associated application: offer the
+        // picker instead of the silent notify-only fallback.
+        if let Some(path) = launch::filesearch_open_path(item)
+            && matches!(
+                launch::resolve_default_handler(&path),
+                HandlerResolution::NoAssociation
+            )
+        {
+            drop(results);
+            Self::enter_open_with_picker(
+                backend,
+                &config.borrow(),
+                submenu_state,
+                results_list,
+                current_results,
+                mode_label,
+                hints_label,
+                search_entry,
+                &path,
+            );
+            return true;
+        }
+
+        let submenu_result = if let Some(request) = submenu::request_for_item(item) {
+            let display_name = item.name.clone();
+            drop(results);
+            backend
+                .borrow_mut()
+                .query_submenu_actions(&request.provider_id, &request.data)
+                .map(|actions| (display_name, actions))
+        } else {
+            None
+        };
+
+        if let Some((display_name, actions)) = submenu_result {
+            Self::enter_submenu(
+                submenu_state,
+                results_list,
+                current_results,
+                mode_label,
+                hints_label,
+                search_entry,
+                display_name,
+                actions,
+            );
+        } else {
+            // Not a submenu item - execute the command
             let results = current_results.borrow();
-            if let Some(item) = results.get(index) {
-                // "Open with…" picker active: the row is an application; a
-                // double-click opens the file with it once (no persistence),
-                // mirroring plain Enter.
-                if let Some(ctx) = submenu_state.borrow().open_with.clone() {
-                    let app = item.clone();
-                    drop(results);
-                    launch::pick_application(&app, &ctx, false, &config.borrow());
-                    window.close();
-                    return;
-                }
-
-                // A file with no associated application: open the picker rather
-                // than the notify-only fallback, matching the Enter path.
-                if let Some(path) = launch::filesearch_open_path(item)
-                    && matches!(
-                        launch::resolve_default_handler(&path),
-                        HandlerResolution::NoAssociation
-                    )
-                {
-                    drop(results);
-                    Self::enter_open_with_picker(
-                        &backend,
-                        &config.borrow(),
-                        &submenu_state,
-                        &results_list_for_click,
-                        &current_results,
-                        &mode_label,
-                        &hints_label,
-                        &search_entry,
-                        &path,
-                    );
-                    return;
-                }
-
-                let submenu_result = if let Some(request) = submenu::request_for_item(item) {
-                    let display_name = item.name.clone();
-                    drop(results);
-                    backend
-                        .borrow_mut()
-                        .query_submenu_actions(&request.provider_id, &request.data)
-                        .map(|actions| (display_name, actions))
-                } else {
-                    None
-                };
-
-                if let Some((display_name, actions)) = submenu_result {
-                    Self::enter_submenu(
-                        &submenu_state,
-                        &results_list_for_click,
-                        &current_results,
-                        &mode_label,
-                        &hints_label,
-                        &search_entry,
-                        display_name,
-                        actions,
-                    );
-                } else {
-                    // Not a submenu item - execute the command
-                    let results = current_results.borrow();
-                    if let Some(item) = results.get(index).cloned() {
-                        drop(results);
-                        let should_close =
-                            launch::handle_item_action(&item, &config.borrow(), &backend);
-                        if should_close {
-                            window.close();
-                        } else {
-                            // Trigger search refresh for updated widget state
-                            search_entry.emit_by_name::<()>("changed", &[]);
-                        }
+            if let Some(item) = results.get(index).cloned() {
+                drop(results);
+                let should_close = launch::handle_item_action(&item, &config.borrow(), backend);
+                if should_close {
+                    // In dmenu mode, exit with success code
+                    if exit_in_dmenu {
+                        std::process::exit(0);
                     }
+                    window.close();
+                } else {
+                    // Trigger search refresh for updated widget state
+                    search_entry.emit_by_name::<()>("changed", &[]);
                 }
             }
-        });
+        }
+        true
     }
 }
