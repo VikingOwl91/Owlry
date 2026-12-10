@@ -94,10 +94,12 @@ PIXEL_STEPS = [
     ("key", "Tab"), ("key", "Tab"), ("key", "Right"), ("type", "o"),
     ("key", "Escape"), ("key", "Up"),
     # A click on a tab turns it on; the button down over a row shows its
-    # hover and takes nothing; its release off the window takes nothing
-    # either and leaves the pointer there, where the next run starts.
+    # hover and takes nothing; moving it, still down, to the fifth row
+    # changes two rows far apart in one frame; its release off the window
+    # takes nothing either and leaves the pointer there, where the next run
+    # starts.
     ("click", f"1010 242 {SCREEN}"), ("press", f"640 420 {SCREEN}"),
-    ("click", f"5 5 {SCREEN}"),
+    ("press", f"640 660 {SCREEN}"), ("click", f"5 5 {SCREEN}"),
     ("type", "x" * 90),  # wider than the field: it scrolls
     ("key", "Home"), ("key", "End"),
     # Held keys repeat; held long enough to stop at the text's ends, so
