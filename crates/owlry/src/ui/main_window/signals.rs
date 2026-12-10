@@ -338,17 +338,17 @@ impl MainWindow {
         window: &ApplicationWindow,
         exit_in_dmenu: bool,
     ) -> bool {
-        let results = current_results.borrow();
-        let Some(item) = results.get(index) else {
+        // A copy, so no borrow of the results outlives this statement: the
+        // refresh at the end replaces them from inside the `changed` signal.
+        let Some(item) = current_results.borrow().get(index).cloned() else {
             return false;
         };
 
         // "Open with…" picker is active: the selected row is an
         // application. Open the file with it once (no persist).
-        if let Some(ctx) = submenu_state.borrow().open_with.clone() {
-            let app = item.clone();
-            drop(results);
-            launch::pick_application(&app, &ctx, false, &config.borrow());
+        let open_with = submenu_state.borrow().open_with.clone();
+        if let Some(ctx) = open_with {
+            launch::pick_application(&item, &ctx, false, &config.borrow());
             if exit_in_dmenu {
                 std::process::exit(0);
             }
@@ -358,13 +358,12 @@ impl MainWindow {
 
         // A file whose type has no associated application: offer the
         // picker instead of the silent notify-only fallback.
-        if let Some(path) = launch::filesearch_open_path(item)
+        if let Some(path) = launch::filesearch_open_path(&item)
             && matches!(
                 launch::resolve_default_handler(&path),
                 HandlerResolution::NoAssociation
             )
         {
-            drop(results);
             Self::enter_open_with_picker(
                 backend,
                 &config.borrow(),
@@ -379,16 +378,12 @@ impl MainWindow {
             return true;
         }
 
-        let submenu_result = if let Some(request) = submenu::request_for_item(item) {
-            let display_name = item.name.clone();
-            drop(results);
+        let submenu_result = submenu::request_for_item(&item).and_then(|request| {
             backend
                 .borrow_mut()
                 .query_submenu_actions(&request.provider_id, &request.data)
-                .map(|actions| (display_name, actions))
-        } else {
-            None
-        };
+                .map(|actions| (item.name.clone(), actions))
+        });
 
         if let Some((display_name, actions)) = submenu_result {
             Self::enter_submenu(
@@ -403,20 +398,16 @@ impl MainWindow {
             );
         } else {
             // Not a submenu item - execute the command
-            let results = current_results.borrow();
-            if let Some(item) = results.get(index).cloned() {
-                drop(results);
-                let should_close = launch::handle_item_action(&item, &config.borrow(), backend);
-                if should_close {
-                    // In dmenu mode, exit with success code
-                    if exit_in_dmenu {
-                        std::process::exit(0);
-                    }
-                    window.close();
-                } else {
-                    // Trigger search refresh for updated widget state
-                    search_entry.emit_by_name::<()>("changed", &[]);
+            let should_close = launch::handle_item_action(&item, &config.borrow(), backend);
+            if should_close {
+                // In dmenu mode, exit with success code
+                if exit_in_dmenu {
+                    std::process::exit(0);
                 }
+                window.close();
+            } else {
+                // Trigger search refresh for updated widget state
+                search_entry.emit_by_name::<()>("changed", &[]);
             }
         }
         true
