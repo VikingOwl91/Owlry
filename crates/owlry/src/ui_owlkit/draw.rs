@@ -683,7 +683,7 @@ fn icon_of(p: &mut Canvas<'_>, painter: &mut Painter, pen: &Pen<'_>, item: &Laun
     // text's colour; any other is the cache's own pixmap, not a copy of it
     // per row and frame.
     let (tinted, shared);
-    let pixmap = if name.ends_with("-symbolic") {
+    let pixmap = if is_symbolic(name) {
         let Some(mut icon) = painter.icons.get(name, px) else {
             return;
         };
@@ -784,6 +784,19 @@ fn rounded(p: &mut Canvas<'_>, r: Rect, rad: f32, c: Color, edge: Option<(Color,
         };
         p.pixmap.stroke_path(&path, &paint, &stroke, window, None);
     }
+}
+
+/// Whether the icon `name` is a symbolic one, drawn in the text's colour: a
+/// theme name ending in `-symbolic`, or a file whose name does before its
+/// extension. A theme name keeps its dots (`org.gnome.Settings-symbolic`).
+fn is_symbolic(name: &str) -> bool {
+    let stem = match icon::kind(name) {
+        IconKind::Path(path) => std::path::Path::new(path)
+            .file_stem()
+            .and_then(|s| s.to_str()),
+        _ => Some(name),
+    };
+    stem.is_some_and(|s| s.ends_with("-symbolic"))
 }
 
 /// The left `width` of `r` rounded by `rad`, in `c`: an edge that follows
@@ -960,6 +973,19 @@ mod tests {
             );
             assert!(band.data() == whole.data(), "{r:?} in a window at {wy}");
         }
+    }
+
+    #[test]
+    fn symbolic_icons_by_name_and_by_path() {
+        assert!(is_symbolic("edit-copy-symbolic"));
+        assert!(is_symbolic("org.gnome.Settings-symbolic"));
+        assert!(is_symbolic(
+            "/usr/share/icons/hicolor/scalable/apps/foo-symbolic.svg"
+        ));
+        assert!(is_symbolic("/opt/x/org.gnome.Settings-symbolic.png"));
+        assert!(!is_symbolic("firefox"));
+        assert!(!is_symbolic("/usr/share/pixmaps/foo.svg"));
+        assert!(!is_symbolic("/opt/x/foo-symbolic.d/bar.svg"));
     }
 
     #[test]
