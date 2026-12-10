@@ -16,10 +16,15 @@ use smithay_client_toolkit::reexports::calloop::futures::Scheduler;
 use smithay_client_toolkit::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay_client_toolkit::reexports::calloop::{self, EventLoop, LoopHandle, RegistrationToken};
 use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
+use smithay_client_toolkit::reexports::protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{
+    Shape, WpCursorShapeDeviceV1,
+};
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
 use smithay_client_toolkit::seat::keyboard::{
     KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers,
 };
+use smithay_client_toolkit::seat::pointer::cursor_shape::CursorShapeManager;
+use smithay_client_toolkit::seat::pointer::{PointerEvent, PointerEventKind, PointerHandler};
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::wlr_layer::{
@@ -30,13 +35,14 @@ use smithay_client_toolkit::shm::slot::SlotPool;
 use smithay_client_toolkit::shm::{Shm, ShmHandler};
 use smithay_client_toolkit::{delegate_dispatch2, delegate_registry, registry_handlers};
 use wayland_client::globals::registry_queue_init;
-use wayland_client::protocol::{wl_keyboard, wl_output, wl_seat, wl_shm, wl_surface};
+use wayland_client::protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface};
 use wayland_client::{Connection, QueueHandle};
 
 use super::draw::{self, Painter};
 use super::model::{After, Cmd, Look, Model};
 use crate::providers::LaunchItem;
-use owlkit::kit::{Chord, Key, Mods, Press};
+use owlkit::kit::{Input, Key, Mods, Press};
+use owlkit::wl::Pointed;
 
 use owlkit::clipboard::{self, Board, ClipboardHandler};
 
@@ -137,6 +143,13 @@ struct App {
     handle: LoopHandle<'static, App>,
     keyboards: Vec<(wl_seat::WlSeat, wl_keyboard::WlKeyboard)>,
     mods: Modifiers,
+    /// Each seat's pointer, with its cursor-shape device when the
+    /// compositor offers one.
+    pointers: Vec<Pointer>,
+    cursor_shape: Option<CursorShapeManager>,
+    /// Where the pointer is, its clicks, and the scroll not yet a whole
+    /// row, as `owlkit::wl` reads the pointer.
+    input: Input,
     board: Board<App>,
     layer: LayerSurface,
     scaler: Option<Scaler>,
@@ -156,6 +169,12 @@ struct App {
     debounce: Option<RegistrationToken>,
     /// The exit code, once the window is to close.
     exit: Option<i32>,
+}
+
+struct Pointer {
+    seat: wl_seat::WlSeat,
+    pointer: wl_pointer::WlPointer,
+    shape: Option<WpCursorShapeDeviceV1>,
 }
 
 /// Runs the window until it closes, and returns the process's exit code.
@@ -191,6 +210,7 @@ pub fn run(model: Model, painter: Painter) -> Result<i32, String> {
     let layer_shell = LayerShell::bind(&globals, &qh).map_err(|e| format!("layer shell: {e}"))?;
     let shm = Shm::bind(&globals, &qh).map_err(|e| format!("wl_shm: {e}"))?;
     let fractional = Fractional::bind(&globals, &qh);
+    let cursor_shape = CursorShapeManager::bind(&globals, &qh).ok();
 
     let surface = compositor.create_surface(&qh);
     let scaler = fractional.as_ref().map(|f| f.scaler(&surface, &qh));
@@ -223,6 +243,9 @@ pub fn run(model: Model, painter: Painter) -> Result<i32, String> {
         handle,
         keyboards: Vec::new(),
         mods: Modifiers::default(),
+        pointers: Vec::new(),
+        cursor_shape,
+        input: Input::default(),
         board,
         layer,
         scaler,
@@ -456,6 +479,57 @@ impl App {
         }
     }
 
+    /// Where the frame's parts are, in buffer pixels.
+    fn layout(&self) -> draw::Layout {
+        let (w, h) = self.scale.buffer_size(self.size);
+        draw::Layout::of(self.scale.factor(), (w as f32, h as f32))
+    }
+
+    /// The pointer moved or left: the row under it shows it.
+    fn pointed(&mut self) {
+        let s = self.scale.factor();
+        let row = (self.input.pointer).and_then(|at| self.layout().row_at(at, s));
+        let after = self.model.point_at(row);
+        self.after(after);
+    }
+
+    /// Left clicks: a tab goes on or off, a row is taken.
+    fn clicked(&mut self) {
+        let (layout, s) = (self.layout(), self.scale.factor());
+        for click in std::mem::take(&mut self.input.clicks) {
+            if self.exit.is_some() {
+                return;
+            }
+            let tab = self
+                .painter
+                .tabs
+                .iter()
+                .position(|t| t.contains(click.x, click.y));
+            let after = match (tab, layout.row_at((click.x, click.y), s)) {
+                (Some(i), _) => self.model.key(Cmd::Toggle(i)).0,
+                (None, Some(row)) => self.model.click(row),
+                (None, None) => After::Same,
+            };
+            self.after(after);
+        }
+    }
+
+    /// A scroll over the list moves it by whole rows; the rest of a row
+    /// waits for the next scroll. A scroll elsewhere is dropped.
+    fn scrolled(&mut self) {
+        let (layout, s) = (self.layout(), self.scale.factor());
+        let at = self.input.scroll_at.take().or(self.input.pointer);
+        if !at.is_some_and(|(x, y)| layout.list.contains(x, y)) {
+            self.input.wheel = 0.0;
+            return;
+        }
+        let row = draw::ROW * s;
+        let rows = (self.input.wheel / row).trunc();
+        self.input.wheel -= rows * row;
+        let after = self.model.scroll(rows as isize, layout.rows);
+        self.after(after);
+    }
+
     fn key(&mut self, event: KeyEvent) {
         // Keys queued behind the one that closed the window (two quick
         // Enters in one dispatch) must not act again.
@@ -519,18 +593,13 @@ fn merge(mut bands: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
 /// as in the GTK client; with them it moves the field's caret.
 fn cmd_of(e: KeyEvent, mods: &Modifiers) -> Option<Cmd> {
     let (ctrl, shift) = (mods.ctrl, mods.shift);
-    let chord = Chord {
-        ctrl,
-        alt: mods.alt,
-        logo: mods.logo,
-    };
-    match Key::of(e.keysym.raw(), e.raw_code, e.utf8.as_deref(), chord) {
+    match owlkit::wl::key(&e, mods) {
         // The list's keys, not the field's.
         None | Some(Key::Up | Key::Down | Key::Enter | Key::Escape) => {}
         Some(Key::Right) if !(ctrl || shift) => {}
         Some(key) => {
             return Some(Cmd::Edit(Press {
-                mods: Mods { ctrl, shift },
+                mods: Mods::from(mods),
                 ..Press::from(key)
             }));
         }
@@ -656,6 +725,21 @@ impl SeatHandler for App {
         seat: wl_seat::WlSeat,
         capability: Capability,
     ) {
+        if capability == Capability::Pointer && !self.pointers.iter().any(|p| p.seat == seat) {
+            match self.seat_state.get_pointer(qh, &seat) {
+                Ok(pointer) => {
+                    let shape =
+                        (self.cursor_shape.as_ref()).map(|m| m.get_shape_device(&pointer, qh));
+                    self.pointers.push(Pointer {
+                        seat,
+                        pointer,
+                        shape,
+                    });
+                }
+                Err(e) => log::warn!("no pointer: {e}"),
+            }
+            return;
+        }
         if capability != Capability::Keyboard || self.keyboards.iter().any(|(s, _)| *s == seat) {
             return;
         }
@@ -686,6 +770,15 @@ impl SeatHandler for App {
             && let Some(i) = self.keyboards.iter().position(|(s, _)| *s == seat)
         {
             self.keyboards.swap_remove(i).1.release();
+        }
+        if capability == Capability::Pointer
+            && let Some(i) = self.pointers.iter().position(|p| p.seat == seat)
+        {
+            let gone = self.pointers.swap_remove(i);
+            if let Some(shape) = gone.shape {
+                shape.destroy();
+            }
+            gone.pointer.release();
         }
     }
     fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
@@ -753,6 +846,39 @@ impl KeyboardHandler for App {
         _: u32,
     ) {
         self.mods = modifiers;
+    }
+}
+
+impl PointerHandler for App {
+    fn pointer_frame(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        pointer: &wl_pointer::WlPointer,
+        events: &[PointerEvent],
+    ) {
+        for event in events {
+            if self.exit.is_some() {
+                return;
+            }
+            if &event.surface != self.layer.wl_surface() {
+                continue;
+            }
+            // The compositor leaves the cursor as the last surface set it.
+            if let PointerEventKind::Enter { serial } = event.kind
+                && let Some(shape) = (self.pointers.iter())
+                    .find(|p| &p.pointer == pointer)
+                    .and_then(|p| p.shape.as_ref())
+            {
+                shape.set_shape(serial, Shape::Default);
+            }
+            match owlkit::wl::pointer(&mut self.input, event, self.scale.factor()) {
+                Pointed::Moved | Pointed::Left => self.pointed(),
+                Pointed::Clicked => self.clicked(),
+                Pointed::Scrolled => self.scrolled(),
+                _ => {}
+            }
+        }
     }
 }
 

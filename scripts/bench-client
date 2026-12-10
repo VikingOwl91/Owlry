@@ -79,13 +79,22 @@ def summary(values):
 
 
 # What --pixel-check does between shots: vkbd commands (type TEXT, key NAME,
-# down NAME, up NAME) or ("sleep", seconds).
+# down NAME, up NAME, press X Y W H, click X Y W H) or ("sleep", seconds).
+# Pointer steps are in pixels of the 1280x720 headless output, the
+# client's 850-wide surface centred 200 down from its top: the list's
+# second row at y 420, the rightmost tab at y 242 near x 1010.
+SCREEN = "1280 720"
 PIXEL_STEPS = [
     ("type", "fir"), ("key", "Down"), ("key", "Down"), ("type", "e"),
     ("key", "BackSpace"),
     *[("key", "Down")] * 12,  # past the rows in view: the list scrolls
     ("key", "Tab"), ("key", "Tab"), ("key", "Right"), ("type", "o"),
     ("key", "Escape"), ("key", "Up"),
+    # A click on a tab turns it on; the button down over a row shows its
+    # hover and takes nothing; its release off the window takes nothing
+    # either and leaves the pointer there, where the next run starts.
+    ("click", f"1010 242 {SCREEN}"), ("press", f"640 420 {SCREEN}"),
+    ("click", f"5 5 {SCREEN}"),
     ("type", "x" * 90),  # wider than the field: it scrolls
     ("key", "Home"), ("key", "End"),
     # Held keys repeat; held long enough to stop at the text's ends, so
