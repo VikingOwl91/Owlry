@@ -82,6 +82,7 @@ impl MainWindow {
             // Capture the raw entry text at dispatch time for staleness detection.
             let raw_text_at_dispatch = entry.text().to_string();
             let search_entry_for_stale = search_entry_for_change.clone();
+            let submenu_state = submenu_state.clone();
 
             // Schedule debounced search
             let source_id = gtk4::glib::timeout_add_local_once(
@@ -89,6 +90,12 @@ impl MainWindow {
                 move || {
                     // Clear the source ID since we're now executing
                     *debounce_source_for_closure.borrow_mut() = None;
+
+                    // A submenu or the picker took the list after this
+                    // search was typed: its rows are not search results.
+                    if submenu_state.borrow().active {
+                        return;
+                    }
 
                     // Search latency timing (keystroke path). The 50ms debounce
                     // precedes this closure; `dispatch_t` measures from query
@@ -115,6 +122,7 @@ impl MainWindow {
                         let current_results_cb = current_results.clone();
                         let lazy_state_cb = lazy_state.clone();
                         let query_for_highlight = query_str.clone();
+                        let submenu_state_cb = submenu_state.clone();
 
                         gtk4::glib::spawn_future_local(async move {
                             if let Ok(result) = rx.await {
@@ -124,8 +132,12 @@ impl MainWindow {
                                     result.items.len()
                                 );
                                 // Discard stale results: the user has typed something new
-                                // since this query was dispatched.
-                                if search_entry_for_stale.text().as_str() != raw_text_at_dispatch {
+                                // since this query was dispatched, or a submenu took the
+                                // list (entering one empties the field, so the text alone
+                                // can still match).
+                                if search_entry_for_stale.text().as_str() != raw_text_at_dispatch
+                                    || submenu_state_cb.borrow().active
+                                {
                                     return;
                                 }
                                 let paint_t = std::time::Instant::now();
