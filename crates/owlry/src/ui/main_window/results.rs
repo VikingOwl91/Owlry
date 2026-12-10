@@ -11,19 +11,34 @@ pub(super) struct LazyLoadState {
     pub(super) query: String,
 }
 
+impl LazyLoadState {
+    /// A list of `shown` rows shown whole, as a submenu or the picker is:
+    /// nothing left to page in, and `shown` is the row count
+    /// `scroll_to_row` reads.
+    fn show_whole(&mut self, shown: usize) {
+        self.all_results = Vec::new();
+        self.displayed_count = shown;
+    }
+}
+
 /// Number of items to display initially and per batch
 const INITIAL_RESULTS: usize = 15;
 const LOAD_MORE_BATCH: usize = 10;
 
 impl MainWindow {
     /// Replace the list's rows with `items` (match text `highlight` marked),
-    /// select the first row, and make `items` the current results.
+    /// select the first row, and make `items` the current results, shown
+    /// whole: the last search's rows no longer page in.
     pub(super) fn show_results(
         results_list: &ListBox,
         current_results: &Rc<RefCell<Vec<LaunchItem>>>,
+        lazy_state: &Rc<RefCell<LazyLoadState>>,
         items: Vec<LaunchItem>,
         highlight: &str,
     ) {
+        // Its own statement: `select_row` below runs the `row_selected`
+        // handler, which borrows `lazy_state`.
+        lazy_state.borrow_mut().show_whole(items.len());
         results_list.remove_all();
 
         for item in &items {
@@ -52,6 +67,7 @@ impl MainWindow {
         Self::show_results(
             results_list,
             current_results,
+            lazy_state,
             items[..initial_count].to_vec(),
             highlight,
         );

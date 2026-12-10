@@ -47,6 +47,7 @@ impl MainWindow {
         submenu_state: &Rc<RefCell<SubmenuState>>,
         results_list: &ListBox,
         current_results: &Rc<RefCell<Vec<LaunchItem>>>,
+        lazy_state: &Rc<RefCell<LazyLoadState>>,
         mode_label: &Label,
         hints_label: &Label,
         search_entry: &Entry,
@@ -77,7 +78,7 @@ impl MainWindow {
             .set_placeholder_text(Some(&crate::ui::labels::actions_placeholder(&display_name)));
 
         // Display actions
-        Self::show_results(results_list, current_results, actions, "");
+        Self::show_results(results_list, current_results, lazy_state, actions, "");
     }
 
     /// Exit submenu mode
@@ -246,6 +247,7 @@ impl MainWindow {
                         &submenu_state,
                         &results_list,
                         &current_results,
+                        &lazy_state_for_keys,
                         &mode_label,
                         &hints_label,
                         &search_entry,
@@ -373,6 +375,7 @@ impl MainWindow {
                             &submenu_state,
                             &results_list,
                             &current_results,
+                            &lazy_state_for_keys,
                             &mode_label,
                             &hints_label,
                             &search_entry,

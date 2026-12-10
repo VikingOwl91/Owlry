@@ -45,7 +45,7 @@ impl MainWindow {
                     .collect();
 
                 // Clear and repopulate
-                Self::show_results(&results_list, &current_results, filtered, "");
+                Self::show_results(&results_list, &current_results, &lazy_state, filtered, "");
                 return;
             }
 
@@ -176,6 +176,7 @@ impl MainWindow {
     fn connect_search_activate(&self) {
         let results_list_for_activate = self.results_list.clone();
         let current_results_for_activate = self.current_results.clone();
+        let lazy_state_for_activate = self.lazy_state.clone();
         let config_for_activate = self.config.clone();
         let backend_for_activate = self.backend.clone();
         let window_for_activate = self.window.clone();
@@ -216,6 +217,7 @@ impl MainWindow {
                     &submenu_state_for_activate,
                     &results_list_for_activate,
                     &current_results_for_activate,
+                    &lazy_state_for_activate,
                     &mode_label_for_activate,
                     &hints_label_for_activate,
                     &search_entry_for_activate,
@@ -275,6 +277,7 @@ impl MainWindow {
         let mode_label = self.mode_label.clone();
         let hints_label = self.hints_label.clone();
         let search_entry = self.search_entry.clone();
+        let lazy_state = self.lazy_state.clone();
         let print_mode = self.print_mode;
 
         self.results_list.connect_row_activated(move |_list, row| {
@@ -287,6 +290,7 @@ impl MainWindow {
                 &submenu_state,
                 &results_list_for_click,
                 &current_results,
+                &lazy_state,
                 &mode_label,
                 &hints_label,
                 &search_entry,
@@ -317,6 +321,7 @@ impl MainWindow {
         submenu_state: &Rc<RefCell<SubmenuState>>,
         results_list: &ListBox,
         current_results: &Rc<RefCell<Vec<LaunchItem>>>,
+        lazy_state: &Rc<RefCell<LazyLoadState>>,
         mode_label: &Label,
         hints_label: &Label,
         search_entry: &Entry,
@@ -370,6 +375,7 @@ impl MainWindow {
                 submenu_state,
                 results_list,
                 current_results,
+                lazy_state,
                 mode_label,
                 hints_label,
                 search_entry,
@@ -390,6 +396,7 @@ impl MainWindow {
                 submenu_state,
                 results_list,
                 current_results,
+                lazy_state,
                 mode_label,
                 hints_label,
                 search_entry,
