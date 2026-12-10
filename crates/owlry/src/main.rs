@@ -147,13 +147,41 @@ fn main() {
 }
 
 fn init_logger() {
-    let default_level = if cfg!(feature = "dev-logging") {
+    let _ = env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or(default_log_filter()),
+    )
+    .format_timestamp_millis()
+    .try_init();
+}
+
+/// The filter when `RUST_LOG` is unset. zbus traces its D-Bus handshake at
+/// info, and once a dependency turns on tracing's `log` feature (calloop does,
+/// in owlkit-ui builds) that reaches this logger, so every launch moved into a
+/// scope would print it.
+fn default_log_filter() -> String {
+    let level = if cfg!(feature = "dev-logging") {
         "debug"
     } else {
         "info"
     };
-    let _ =
-        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(default_level))
-            .format_timestamp_millis()
-            .try_init();
+    format!("{level},zbus=warn,tracing=warn")
+}
+
+#[cfg(test)]
+mod tests {
+    use log::{Level, Log, Metadata};
+
+    #[test]
+    fn the_default_filter_keeps_owlry_and_quiets_zbus() {
+        let logger = env_logger::Builder::new()
+            .parse_filters(&super::default_log_filter())
+            .build();
+        let shown = |target, level| {
+            logger.enabled(&Metadata::builder().target(target).level(level).build())
+        };
+        assert!(shown("owlry::launch", Level::Info));
+        assert!(!shown("zbus::connection::handshake::common", Level::Info));
+        assert!(!shown("tracing::span", Level::Info));
+        assert!(shown("zbus::connection", Level::Warn));
+    }
 }
