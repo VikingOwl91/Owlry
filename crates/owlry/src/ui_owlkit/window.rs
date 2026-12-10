@@ -132,7 +132,6 @@ struct Shown {
     scale: Scale,
 }
 
-/// A finished daemon query: the search's number, and its results.
 /// A search's number, its query and its results.
 type Answer = Option<(u64, String, Vec<LaunchItem>)>;
 
@@ -169,6 +168,9 @@ struct App {
     frame_pending: bool,
     /// Something changed while a frame was out.
     dirty: bool,
+    /// A frame found every buffer held by the compositor: the next event
+    /// (a buffer's release is one) tries again.
+    missed: bool,
     painter: Painter,
     model: Model,
     /// The surface's shm buffers, each with what it lacks of the frame on
@@ -267,6 +269,7 @@ pub fn run(model: Model, painter: Painter) -> Result<i32, String> {
         configured: false,
         frame_pending: false,
         dirty: false,
+        missed: false,
         painter,
         model,
         buffers: frame::Kept::default(),
@@ -285,6 +288,11 @@ pub fn run(model: Model, painter: Painter) -> Result<i32, String> {
         event_loop
             .dispatch(None, &mut app)
             .map_err(|e| format!("event loop: {e}"))?;
+        // No frame callback is out for a missed frame, so nothing else
+        // would paint it before the next input.
+        if std::mem::take(&mut app.missed) {
+            app.redraw();
+        }
     }
     // The surface goes with the process; what is queued goes first.
     let _ = app.conn.flush();
@@ -359,6 +367,7 @@ impl App {
             .format
             .get_or_insert_with(|| owlkit::frame::format(self.shm.formats()));
         let pool = &mut self.pool;
+        let mut make_failed = false;
         let slot = self.buffers.take(
             w,
             h,
@@ -367,12 +376,17 @@ impl App {
                 Ok((buffer, _)) => Some(buffer),
                 Err(e) => {
                     log::warn!("no shm buffer for {w}x{h}: {e}");
+                    make_failed = true;
                     None
                 }
             },
         );
         let Some(slot) = slot else {
             self.shown = None;
+            // All buffers held: a release wakes the loop, which retries. A
+            // buffer that could not be made waits for the next input
+            // instead of retrying (and warning) on every event.
+            self.missed = !make_failed;
             return;
         };
         let Some(region) = self.buffers.repaint(slot, damage) else {
