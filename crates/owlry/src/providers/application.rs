@@ -219,16 +219,7 @@ impl ApplicationProvider {
                 None => continue,
             };
 
-            // Extract categories and keywords as tags (lowercase for consistency)
-            let mut tags: Vec<String> = desktop_entry
-                .categories()
-                .map(|cats| cats.into_iter().map(|s| s.to_lowercase()).collect())
-                .unwrap_or_default();
-
-            // Add keywords for searchability (e.g., Nautilus has Name=Files but Keywords contains "nautilus")
-            if let Some(keywords) = desktop_entry.keywords(locales) {
-                tags.extend(keywords.into_iter().map(|s| s.to_lowercase()));
-            }
+            let tags = tags_of(&desktop_entry, locales);
 
             let item = LaunchItem {
                 id: path.to_string_lossy().to_string(),
@@ -263,9 +254,39 @@ impl ApplicationProvider {
     }
 }
 
+/// Categories and keywords as tags, lowercase. Keywords make an app findable
+/// by more than its name (Nautilus has Name=Files and the keyword "nautilus").
+/// The desktop-entry crate splits `Categories=Utility;` on every `;`, so the
+/// list's closing `;` gives an empty piece: those are skipped.
+fn tags_of(entry: &DesktopEntry, locales: &[&str]) -> Vec<String> {
+    let categories = entry.categories().unwrap_or_default();
+    let keywords = entry.keywords(locales).unwrap_or_default();
+    categories
+        .into_iter()
+        .chain(keywords.iter().map(|k| k.as_ref()))
+        .filter(|tag| !tag.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tags_skip_the_empty_piece_after_a_closing_semicolon() {
+        let entry = DesktopEntry::from_str(
+            "/x.desktop",
+            "[Desktop Entry]\nType=Application\nName=X\nExec=x\n\
+             Categories=Utility;TextEditor;\nKeywords=Text;Notes;\n",
+            None::<&[&str]>,
+        )
+        .unwrap();
+        assert_eq!(
+            tags_of(&entry, &[]),
+            ["utility", "texteditor", "text", "notes"]
+        );
+    }
 
     #[test]
     fn test_clean_desktop_exec_simple() {
