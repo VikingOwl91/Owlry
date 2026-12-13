@@ -263,7 +263,15 @@ impl CoreClient {
             *self = Self::connect(&self.path)?;
             self.send(request)?;
         }
-        self.receive()
+        let reply = self.receive();
+        if reply.is_err() {
+            // A reply that timed out may still come, and one cut short or
+            // too large leaves the rest of its line: the next request would
+            // read either as its own. Closing the socket makes that
+            // request's send fail, and the retry above connects afresh.
+            let _ = self.stream.shutdown(std::net::Shutdown::Both);
+        }
+        reply
     }
 
     fn send(&mut self, request: &Request) -> io::Result<()> {
@@ -489,6 +497,68 @@ mod tests {
         let err = client.launch("firefox", "app").unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
         assert!(!rx.recv().unwrap(), "the launch was sent a second time");
+        let _ = std::fs::remove_file(&sock);
+        let _ = std::fs::remove_dir(sock.parent().unwrap());
+    }
+
+    #[test]
+    fn a_reply_that_comes_after_the_timeout_is_not_taken_for_the_next() {
+        let (sock, listener) = mock_socket();
+        thread::spawn(move || {
+            // Every request is answered with its own query text as the
+            // title; the first one only after the client has given up.
+            for (n, stream) in listener.incoming().enumerate() {
+                let stream = stream.expect("accept");
+                thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut writer = stream;
+                    let mut first = n == 0;
+                    let mut line = String::new();
+                    while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                        let Ok(Request::Query { text, .. }) = serde_json::from_str(&line) else {
+                            return;
+                        };
+                        if std::mem::take(&mut first) {
+                            thread::sleep(Duration::from_millis(300));
+                        }
+                        let item = ResultItem {
+                            id: text.clone(),
+                            title: text,
+                            description: String::new(),
+                            icon: String::new(),
+                            provider: "app".into(),
+                            score: 0,
+                            command: None,
+                            terminal: false,
+                            activation: crate::providers::ItemActivation::Launch,
+                            tags: vec![],
+                            source: crate::providers::ItemSource::Core,
+                        };
+                        let reply = Response::Results { items: vec![item] };
+                        let json = serde_json::to_string(&reply).unwrap();
+                        if writeln!(writer, "{json}").is_err() {
+                            return;
+                        }
+                        line.clear();
+                    }
+                });
+            }
+        });
+
+        let mut client = CoreClient::connect(&sock).expect("connect");
+        client
+            .stream
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let late = client.query("first", None, None).unwrap_err();
+        assert!(matches!(
+            late.kind(),
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+        ));
+        // The first reply is on its way back by now.
+        thread::sleep(Duration::from_millis(400));
+        let results = client.query("second", None, None).expect("second query");
+        assert_eq!(results[0].title, "second");
         let _ = std::fs::remove_file(&sock);
         let _ = std::fs::remove_dir(sock.parent().unwrap());
     }
