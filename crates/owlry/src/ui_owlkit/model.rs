@@ -370,14 +370,18 @@ impl Model {
         match cmd {
             Cmd::Escape => self.back(),
             Cmd::Edit(press) => self.edit_key(press).0,
+            // Up and Down bring the selection into view even when it stays
+            // put at the list's end, after the wheel scrolled it away.
             Cmd::Down => {
                 if self.selected + 1 < self.results.len() {
                     self.selected += 1;
                 }
+                self.revealed = None;
                 After::Redraw
             }
             Cmd::Up => {
                 self.selected = self.selected.saturating_sub(1);
+                self.revealed = None;
                 After::Redraw
             }
             Cmd::Right => {
@@ -763,6 +767,35 @@ mod tests {
         assert_eq!(m.click(9), After::Same, "past the last row");
         assert_eq!(m.click(2), After::Close(0));
         assert_eq!(m.selected, 3);
+
+        // Up on the first row and Down on the last move nothing, but still
+        // bring a selection the wheel took out of view back into it.
+        for _ in 0..3 {
+            m.key(Cmd::Up);
+        }
+        m.keep_selected_in_view(4);
+        m.scroll(3, 4);
+        m.keep_selected_in_view(4);
+        assert_eq!((m.top, m.selected), (3, 0), "scrolled away from row 0");
+        m.key(Cmd::Up);
+        m.keep_selected_in_view(4);
+        assert_eq!((m.top, m.selected), (0, 0), "Up at the top brings it back");
+
+        for _ in 0..9 {
+            m.key(Cmd::Down);
+        }
+        m.keep_selected_in_view(4);
+        assert_eq!((m.top, m.selected), (6, 9), "Down reaches the last row");
+        m.scroll(-6, 4);
+        m.keep_selected_in_view(4);
+        assert_eq!(m.top, 0, "scrolled away from the last row");
+        m.key(Cmd::Down);
+        m.keep_selected_in_view(4);
+        assert_eq!(
+            (m.top, m.selected),
+            (6, 9),
+            "Down at the end brings it back"
+        );
     }
 
     #[test]
