@@ -8,6 +8,7 @@
 //! `max_results`.
 
 mod draw;
+mod fallback;
 mod model;
 mod palette;
 #[cfg(test)]
