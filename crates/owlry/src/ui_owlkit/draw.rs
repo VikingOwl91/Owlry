@@ -14,6 +14,7 @@ use owlkit::tiny_skia::{
     PremultipliedColorU8, Stroke, Transform,
 };
 
+use super::fallback::Fallback;
 use super::model::{Model, Part};
 use super::palette::Palette;
 use crate::providers::LaunchItem;
@@ -91,6 +92,8 @@ const NAME_TAG_GAP: f32 = 8.0;
 /// owlkit's text field keeps between frames (its focus).
 pub struct Painter {
     pub fonts: Fonts,
+    /// Fonts loaded for text owlkit's own cannot draw.
+    fallback: Fallback,
     pub lines: Lines,
     pub icons: Icons,
     /// Where the tabs were painted last, in the tab order, for clicks.
@@ -116,6 +119,7 @@ impl Painter {
                 family: fonts.family,
                 glyphs: SwashCache::new(),
             },
+            fallback: Fallback::default(),
             // The rows in view, their descriptions, badges and tags, each
             // drawn and measured, and the tabs: over a hundred lines a frame,
             // more than a generation of `Lines::default` holds.
@@ -140,6 +144,13 @@ impl Painter {
     ) {
         let family = &self.fonts.family;
         let fonts = &mut self.fonts.system;
+        // Before the line is shaped, and kept: a kept line with an empty box
+        // in it would stay that way.
+        let shown = match &t {
+            Text::Kept(public) => public.as_str(),
+            Text::Once(s) => s,
+        };
+        self.fallback.cover(fonts, family, shown);
         let mut once;
         let buffer = match t {
             Text::Kept(public) => self.lines.get(public, style, r.width, || {
@@ -167,6 +178,7 @@ impl Painter {
     fn width(&mut self, t: &str, style: Style) -> f32 {
         let family = &self.fonts.family;
         let fonts = &mut self.fonts.system;
+        self.fallback.cover(fonts, family, t);
         text::width(self.lines.get(Public::shown(t), style, f32::MAX, || {
             text::shape(fonts, family, t, style, f32::MAX)
         }))
@@ -453,6 +465,10 @@ fn field(
     };
     // Focused from the first frame, never by a key, so no ring shows.
     painter.mem.focus.set(FIELD_ID);
+    // The kit shapes the field's text itself; what is typed or pasted can
+    // be in any script.
+    let fonts = &mut painter.fonts;
+    (painter.fallback).cover(&mut fonts.system, &fonts.family, edit.text());
     let mut ui = Ui::new(
         p,
         &mut painter.fonts,

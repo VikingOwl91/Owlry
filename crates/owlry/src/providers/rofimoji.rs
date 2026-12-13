@@ -9,6 +9,8 @@ use std::path::PathBuf;
 use std::process::Command;
 
 const TYPE_ID: &str = "rofimoji";
+/// The icon of every result row: in Adwaita and the common themes.
+const ITEM_ICON: &str = "face-smile-symbolic";
 /// External program every item here shells out to. Declared to the manager via
 /// `backing_program`: rofimoji ships no `.desktop` file, so installing it is
 /// invisible to the application-directory watcher.
@@ -221,9 +223,10 @@ impl RofimojiProvider {
             id: format!("{TYPE_ID}:{id}"),
             name: name.to_string(),
             description: Some(description.to_string()),
-            // `text:` is rendered as an intentionally blank text icon. This
-            // keeps launcher rows aligned without a misleading generic icon.
-            icon: Some("text:".to_string()),
+            // The provider's own icon in its symbolic form, so every client
+            // draws it in the text's colour. A kaomoji as a text icon would
+            // repeat the row's name, and no icon at all reads as a missing one.
+            icon: Some(ITEM_ICON.to_string()),
             provider: ProviderType::Plugin(TYPE_ID.into()),
             command,
             terminal: false,
