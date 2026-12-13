@@ -15,6 +15,7 @@ impl MainWindow {
         submenu_state: &Rc<RefCell<SubmenuState>>,
         results_list: &ListBox,
         current_results: &Rc<RefCell<Vec<LaunchItem>>>,
+        lazy_state: &Rc<RefCell<LazyLoadState>>,
         mode_label: &Label,
         hints_label: &Label,
         search_entry: &Entry,
@@ -37,6 +38,6 @@ impl MainWindow {
         search_entry.set_text("");
         search_entry.set_placeholder_text(Some(labels::OPEN_WITH_PLACEHOLDER));
 
-        Self::show_results(results_list, current_results, apps, "");
+        Self::show_results(results_list, current_results, lazy_state, apps, "");
     }
 }

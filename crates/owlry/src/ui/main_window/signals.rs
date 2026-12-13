@@ -45,7 +45,7 @@ impl MainWindow {
                     .collect();
 
                 // Clear and repopulate
-                Self::show_results(&results_list, &current_results, filtered, "");
+                Self::show_results(&results_list, &current_results, &lazy_state, filtered, "");
                 return;
             }
 
@@ -82,6 +82,7 @@ impl MainWindow {
             // Capture the raw entry text at dispatch time for staleness detection.
             let raw_text_at_dispatch = entry.text().to_string();
             let search_entry_for_stale = search_entry_for_change.clone();
+            let submenu_state = submenu_state.clone();
 
             // Schedule debounced search
             let source_id = gtk4::glib::timeout_add_local_once(
@@ -89,6 +90,12 @@ impl MainWindow {
                 move || {
                     // Clear the source ID since we're now executing
                     *debounce_source_for_closure.borrow_mut() = None;
+
+                    // A submenu or the picker took the list after this
+                    // search was typed: its rows are not search results.
+                    if submenu_state.borrow().active {
+                        return;
+                    }
 
                     // Search latency timing (keystroke path). The 50ms debounce
                     // precedes this closure; `dispatch_t` measures from query
@@ -115,6 +122,7 @@ impl MainWindow {
                         let current_results_cb = current_results.clone();
                         let lazy_state_cb = lazy_state.clone();
                         let query_for_highlight = query_str.clone();
+                        let submenu_state_cb = submenu_state.clone();
 
                         gtk4::glib::spawn_future_local(async move {
                             if let Ok(result) = rx.await {
@@ -124,8 +132,12 @@ impl MainWindow {
                                     result.items.len()
                                 );
                                 // Discard stale results: the user has typed something new
-                                // since this query was dispatched.
-                                if search_entry_for_stale.text().as_str() != raw_text_at_dispatch {
+                                // since this query was dispatched, or a submenu took the
+                                // list (entering one empties the field, so the text alone
+                                // can still match).
+                                if search_entry_for_stale.text().as_str() != raw_text_at_dispatch
+                                    || submenu_state_cb.borrow().active
+                                {
                                     return;
                                 }
                                 let paint_t = std::time::Instant::now();
@@ -176,6 +188,7 @@ impl MainWindow {
     fn connect_search_activate(&self) {
         let results_list_for_activate = self.results_list.clone();
         let current_results_for_activate = self.current_results.clone();
+        let lazy_state_for_activate = self.lazy_state.clone();
         let config_for_activate = self.config.clone();
         let backend_for_activate = self.backend.clone();
         let window_for_activate = self.window.clone();
@@ -208,42 +221,24 @@ impl MainWindow {
                 .or_else(|| results_list_for_activate.row_at_index(0));
 
             // Handle the case where we have a selected item
-            if let Some(row) = selected {
-                let index = row.index() as usize;
-                // `--print`: write the item's text and leave, instead of
-                // running, opening a submenu or an action.
-                if print_mode_for_activate
-                    && let Some(item) = current_results_for_activate.borrow().get(index)
-                {
-                    match launch::print_selection(
-                        item,
-                        &config_for_activate.borrow(),
-                        &backend_for_activate,
-                    ) {
-                        Ok(()) => std::process::exit(0),
-                        Err(message) => {
-                            log::warn!("{message}");
-                            crate::notify::notify("Nothing to print", &message);
-                            return;
-                        }
-                    }
-                }
-
-                if Self::activate_result(
-                    index,
+            if let Some(row) = selected
+                && Self::activate_result(
+                    row.index() as usize,
                     &backend_for_activate,
                     &config_for_activate,
                     &submenu_state_for_activate,
                     &results_list_for_activate,
                     &current_results_for_activate,
+                    &lazy_state_for_activate,
                     &mode_label_for_activate,
                     &hints_label_for_activate,
                     &search_entry_for_activate,
                     &window_for_activate,
                     is_dmenu_mode_for_activate,
-                ) {
-                    return;
-                }
+                    print_mode_for_activate,
+                )
+            {
+                return;
             }
 
             // No item selected/matched - in dmenu mode, output the typed text
@@ -283,7 +278,7 @@ impl MainWindow {
         }
     }
 
-    /// Double-click to launch.
+    /// A click on a row (GTK4 lists activate on a single click) launches it.
     fn connect_row_activated(&self) {
         let current_results = self.current_results.clone();
         let config = self.config.clone();
@@ -294,9 +289,11 @@ impl MainWindow {
         let mode_label = self.mode_label.clone();
         let hints_label = self.hints_label.clone();
         let search_entry = self.search_entry.clone();
+        let lazy_state = self.lazy_state.clone();
+        let print_mode = self.print_mode;
 
         self.results_list.connect_row_activated(move |_list, row| {
-            // Unlike Enter, a double-click never exits the process in dmenu
+            // Unlike Enter, a click never exits the process in dmenu
             // mode: a finished item only closes the window.
             Self::activate_result(
                 row.index() as usize,
@@ -305,23 +302,27 @@ impl MainWindow {
                 &submenu_state,
                 &results_list_for_click,
                 &current_results,
+                &lazy_state,
                 &mode_label,
                 &hints_label,
                 &search_entry,
                 &window,
                 false,
+                print_mode,
             );
         });
     }
 
-    /// Activate the result at `index`, as Enter and a double-click both do.
+    /// Activate the result at `index`, as Enter and a click both do.
     /// Inside the "Open with…" picker the row's application opens the file
     /// once (no persistence); a file whose type has no associated application
     /// opens the picker; an item with a submenu opens it; any other item runs
     /// its action, and the search refreshes if the window stays open.
     ///
     /// With `exit_in_dmenu` (Enter in dmenu mode) a finished item exits the
-    /// process with 0 instead of only closing the window.
+    /// process with 0 instead of only closing the window. With `print_mode`
+    /// (`--print`) the item's text is written and the process exits, before
+    /// any of the above; an item without text only notifies.
     ///
     /// Returns `false` only when there is no result at `index`.
     #[allow(clippy::too_many_arguments)]
@@ -332,23 +333,39 @@ impl MainWindow {
         submenu_state: &Rc<RefCell<SubmenuState>>,
         results_list: &ListBox,
         current_results: &Rc<RefCell<Vec<LaunchItem>>>,
+        lazy_state: &Rc<RefCell<LazyLoadState>>,
         mode_label: &Label,
         hints_label: &Label,
         search_entry: &Entry,
         window: &ApplicationWindow,
         exit_in_dmenu: bool,
+        print_mode: bool,
     ) -> bool {
-        let results = current_results.borrow();
-        let Some(item) = results.get(index) else {
+        // A copy, so no borrow of the results outlives this statement: the
+        // refresh at the end replaces them from inside the `changed` signal.
+        let Some(item) = current_results.borrow().get(index).cloned() else {
             return false;
         };
 
+        // `--print`: write the item's text and leave, instead of running,
+        // opening a submenu or an action. An item without text was still
+        // handled: Enter must not fall through to dmenu's typed-text exit.
+        if print_mode {
+            match launch::print_selection(&item, &config.borrow(), backend) {
+                Ok(()) => std::process::exit(0),
+                Err(message) => {
+                    log::warn!("{message}");
+                    crate::notify::notify("Nothing to print", &message);
+                    return true;
+                }
+            }
+        }
+
         // "Open with…" picker is active: the selected row is an
         // application. Open the file with it once (no persist).
-        if let Some(ctx) = submenu_state.borrow().open_with.clone() {
-            let app = item.clone();
-            drop(results);
-            launch::pick_application(&app, &ctx, false, &config.borrow());
+        let open_with = submenu_state.borrow().open_with.clone();
+        if let Some(ctx) = open_with {
+            launch::pick_application(&item, &ctx, false, &config.borrow());
             if exit_in_dmenu {
                 std::process::exit(0);
             }
@@ -358,19 +375,19 @@ impl MainWindow {
 
         // A file whose type has no associated application: offer the
         // picker instead of the silent notify-only fallback.
-        if let Some(path) = launch::filesearch_open_path(item)
+        if let Some(path) = launch::filesearch_open_path(&item)
             && matches!(
                 launch::resolve_default_handler(&path),
                 HandlerResolution::NoAssociation
             )
         {
-            drop(results);
             Self::enter_open_with_picker(
                 backend,
                 &config.borrow(),
                 submenu_state,
                 results_list,
                 current_results,
+                lazy_state,
                 mode_label,
                 hints_label,
                 search_entry,
@@ -379,22 +396,19 @@ impl MainWindow {
             return true;
         }
 
-        let submenu_result = if let Some(request) = submenu::request_for_item(item) {
-            let display_name = item.name.clone();
-            drop(results);
+        let submenu_result = submenu::request_for_item(&item).and_then(|request| {
             backend
                 .borrow_mut()
                 .query_submenu_actions(&request.provider_id, &request.data)
-                .map(|actions| (display_name, actions))
-        } else {
-            None
-        };
+                .map(|actions| (item.name.clone(), actions))
+        });
 
         if let Some((display_name, actions)) = submenu_result {
             Self::enter_submenu(
                 submenu_state,
                 results_list,
                 current_results,
+                lazy_state,
                 mode_label,
                 hints_label,
                 search_entry,
@@ -403,20 +417,16 @@ impl MainWindow {
             );
         } else {
             // Not a submenu item - execute the command
-            let results = current_results.borrow();
-            if let Some(item) = results.get(index).cloned() {
-                drop(results);
-                let should_close = launch::handle_item_action(&item, &config.borrow(), backend);
-                if should_close {
-                    // In dmenu mode, exit with success code
-                    if exit_in_dmenu {
-                        std::process::exit(0);
-                    }
-                    window.close();
-                } else {
-                    // Trigger search refresh for updated widget state
-                    search_entry.emit_by_name::<()>("changed", &[]);
+            let should_close = launch::handle_item_action(&item, &config.borrow(), backend);
+            if should_close {
+                // In dmenu mode, exit with success code
+                if exit_in_dmenu {
+                    std::process::exit(0);
                 }
+                window.close();
+            } else {
+                // Trigger search refresh for updated widget state
+                search_entry.emit_by_name::<()>("changed", &[]);
             }
         }
         true
