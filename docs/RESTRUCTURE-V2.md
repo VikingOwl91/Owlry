@@ -485,7 +485,7 @@ Phase 1 acceptance results:
 Known follow-ups (deferred, not blocking 2.0.0 ship):
 - Dynamic providers (calc, conv, filesearch, websearch) don't appear in `available_providers()` — pre-existing behavior matched the old impl. Worth surfacing in `doctor` later.
 - 10 clippy `sort_by_key` style warnings — Phase 5 cleanup.
-- `refresh_widgets()` no-op stub in `backend.rs` — remove when widgets are revisited (D20 work).
+- ~~`refresh_widgets()` no-op stub in `backend.rs` — remove when widgets are revisited (D20 work).~~ Removed in 0d8462d.
 - **Tasks done:** #1 inventory, #3 delete C-ABI, #4 delete Rune+Lua crates, #5 delete config_editor (scripts never lived in this repo)
 - **Tasks remaining (Phase 1):** #2 workspace collapse, #6 convert 8 plugins, #7 cargo features, #8 sys→power rename, #9 CLI subcommands, #10 auto-mode test, #11 final build+smoke
 - **Stray processes from inventory phase:**
@@ -494,5 +494,5 @@ Known follow-ups (deferred, not blocking 2.0.0 ship):
 - **Hyprland exec-once for owlryd:** suspected source of double-spawn; verify and remove during Phase 5
 - **`plugin-api-v1.0.1` git tag:** still has `API_VERSION = 3`. Moot now — C-ABI deleted.
 - **Known clippy nits (Phase 5 cleanup):** ~8 `sort_by` → `sort_by_key` suggestions in `providers/mod.rs` and currency provider. Style only, not blocking.
-- **`refresh_widgets()` stub in `backend.rs`:** retained as a no-op since the UI still calls it. Delete when widgets are revisited (post-2.0 per D20).
+- ~~**`refresh_widgets()` stub in `backend.rs`:** retained as a no-op since the UI still calls it. Delete when widgets are revisited (post-2.0 per D20).~~ Removed in 0d8462d.
 - **`system` provider rename to `power` (D13):** pending Task #8. Internal type_id and config key still `system`. Test names still use `sys_plugin`.

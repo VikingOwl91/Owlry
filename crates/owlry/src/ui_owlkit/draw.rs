@@ -683,7 +683,7 @@ fn icon_of(p: &mut Canvas<'_>, painter: &mut Painter, pen: &Pen<'_>, item: &Laun
     // text's colour; any other is the cache's own pixmap, not a copy of it
     // per row and frame.
     let (tinted, shared);
-    let pixmap = if name.ends_with("-symbolic") {
+    let pixmap = if is_symbolic(name) {
         let Some(mut icon) = painter.icons.get(name, px) else {
             return;
         };
@@ -786,9 +786,41 @@ fn rounded(p: &mut Canvas<'_>, r: Rect, rad: f32, c: Color, edge: Option<(Color,
     }
 }
 
+/// Whether the icon `name` is a symbolic one, drawn in the text's colour: a
+/// theme name ending in `-symbolic`, or a file whose name does before its
+/// extension. A theme name keeps its dots (`org.gnome.Settings-symbolic`).
+fn is_symbolic(name: &str) -> bool {
+    let stem = match icon::kind(name) {
+        IconKind::Path(path) => std::path::Path::new(path)
+            .file_stem()
+            .and_then(|s| s.to_str()),
+        _ => Some(name),
+    };
+    stem.is_some_and(|s| s.ends_with("-symbolic"))
+}
+
 /// The left `width` of `r` rounded by `rad`, in `c`: an edge that follows
 /// the corners, as a CSS `border-left` on a rounded box does.
+///
+/// Drawn through a canvas over only the pixel rows `r` touches (and one on
+/// each side, for antialiasing), so its mask is a row's size, not the whole
+/// canvas's: tiny-skia takes a mask only the size of the pixmap it draws
+/// into.
 fn left_edge(p: &mut Canvas<'_>, r: Rect, rad: f32, width: f32, c: Color) {
+    let (w, h) = (p.pixmap.width(), p.pixmap.height());
+    let row_of = |y: f32| (y - p.y as f32).clamp(0.0, h as f32) as u32;
+    let y0 = row_of(r.y.floor() - 1.0);
+    let y1 = row_of((r.y + r.height).ceil() + 1.0);
+    let stride = w as usize * 4;
+    let (x, y) = (p.x, p.y + y0 as i32);
+    let rows = &mut p.pixmap.data_mut()[y0 as usize * stride..y1 as usize * stride];
+    if let Some(mut band) = Canvas::over(rows, w, y1 - y0, x, y) {
+        masked_left_edge(&mut band, r, rad, width, c);
+    }
+}
+
+/// [`left_edge`] drawn with a mask the size of all of `p`.
+fn masked_left_edge(p: &mut Canvas<'_>, r: Rect, rad: f32, width: f32, c: Color) {
     let window = window_of(p);
     let (Some(path), Some(strip), Some(mut mask)) = (
         rounded_path(r, rad),
@@ -895,6 +927,65 @@ mod tests {
         assert_eq!(badges_kept(&widths, 60.0, 120.0, gaps), 1);
         assert_eq!(badges_kept(&widths, 60.0, 100.0, gaps), 0);
         assert_eq!(badges_kept(&[], 60.0, 300.0, gaps), 0);
+    }
+
+    #[test]
+    fn the_left_edge_paints_what_a_whole_canvas_mask_paints() {
+        let c = Color::from_rgba8(200, 90, 30, 255);
+        // A row on fractional pixels, one at the window's top and bottom
+        // edges (clamped), and windows that start below the frame's top.
+        let rects = [
+            Rect {
+                x: 10.3,
+                y: 20.6,
+                width: 300.0,
+                height: 57.4,
+            },
+            Rect {
+                x: 4.0,
+                y: -6.5,
+                width: 200.0,
+                height: 30.0,
+            },
+            Rect {
+                x: 4.0,
+                y: 90.5,
+                width: 200.0,
+                height: 30.0,
+            },
+        ];
+        for (wy, r) in [0, 37].into_iter().flat_map(|wy| rects.map(|r| (wy, r))) {
+            let (w, h) = (320, 100);
+            let paint = |f: fn(&mut Canvas<'_>, Rect, f32, f32, Color)| {
+                let mut pixmap = Pixmap::new(w, h).unwrap();
+                let mut canvas = Canvas::over(pixmap.data_mut(), w, h, 0, wy).unwrap();
+                let r = Rect {
+                    y: r.y + wy as f32,
+                    ..r
+                };
+                f(&mut canvas, r, 9.5, 4.5, c);
+                pixmap
+            };
+            let (band, whole) = (paint(left_edge), paint(masked_left_edge));
+            assert!(
+                whole.pixels().iter().any(|p| p.alpha() > 0),
+                "{r:?}: nothing drawn"
+            );
+            assert!(band.data() == whole.data(), "{r:?} in a window at {wy}");
+        }
+    }
+
+    #[test]
+    fn symbolic_icons_by_name_and_by_path() {
+        assert!(is_symbolic("edit-copy-symbolic"));
+        assert!(is_symbolic("org.gnome.Settings-symbolic"));
+        assert!(is_symbolic(
+            "/usr/share/icons/hicolor/scalable/apps/foo-symbolic.svg"
+        ));
+        assert!(is_symbolic("/opt/x/org.gnome.Settings-symbolic.png"));
+        assert!(!is_symbolic("firefox"));
+        assert!(!is_symbolic("/usr/share/pixmaps/foo.svg"));
+        assert!(!is_symbolic("/opt/x/foo-symbolic.d/bar.svg"));
     }
 
     #[test]

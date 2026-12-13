@@ -85,6 +85,9 @@ def summary(values):
 # second row at y 420, the rightmost tab at y 242 near x 1010.
 SCREEN = "1280 720"
 PIXEL_STEPS = [
+    # A calculator answer: the row marked as answering the query, with its
+    # left edge. No Shift in the rig, so no "+".
+    ("type", "9-4"), *[("key", "BackSpace")] * 3,
     ("type", "fir"), ("key", "Down"), ("key", "Down"), ("type", "e"),
     ("key", "BackSpace"),
     *[("key", "Down")] * 12,  # past the rows in view: the list scrolls
