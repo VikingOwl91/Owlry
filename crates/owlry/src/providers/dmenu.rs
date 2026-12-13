@@ -67,6 +67,33 @@ impl DmenuProvider {
     pub fn is_enabled(&self) -> bool {
         self.enabled
     }
+
+    /// The item for line `idx` of the input.
+    fn item(idx: usize, line: &str) -> LaunchItem {
+        LaunchItem {
+            id: format!("dmenu:{}", idx),
+            name: line.to_string(),
+            description: None,
+            icon: None,
+            provider: ProviderType::Dmenu,
+            command: line.to_string(),
+            terminal: false,
+            activation: super::ItemActivation::Launch,
+            tags: Vec::new(),
+            source: ItemSource::Core,
+        }
+    }
+
+    /// A provider holding `lines`, as if they had come from stdin. It is not
+    /// enabled, so a refresh keeps them instead of reading the test's stdin.
+    #[cfg(test)]
+    pub fn with_lines(lines: impl IntoIterator<Item = String>) -> Self {
+        let mut provider = Self::new();
+        provider.items = (lines.into_iter().enumerate())
+            .map(|(idx, line)| Self::item(idx, &line))
+            .collect();
+        provider
+    }
 }
 
 impl Provider for DmenuProvider {
@@ -79,11 +106,10 @@ impl Provider for DmenuProvider {
     }
 
     fn refresh(&mut self) {
-        self.items.clear();
-
         if !self.enabled {
             return;
         }
+        self.items.clear();
 
         debug!("Reading dmenu items from stdin");
 
@@ -99,20 +125,7 @@ impl Provider for DmenuProvider {
                 continue;
             }
 
-            let item = LaunchItem {
-                id: format!("dmenu:{}", idx),
-                name: line.to_string(),
-                description: None,
-                icon: None,
-                provider: ProviderType::Dmenu,
-                command: line.to_string(),
-                terminal: false,
-                activation: super::ItemActivation::Launch,
-                tags: Vec::new(),
-                source: ItemSource::Core,
-            };
-
-            self.items.push(item);
+            self.items.push(Self::item(idx, line));
         }
 
         debug!("Read {} items from stdin", self.items.len());

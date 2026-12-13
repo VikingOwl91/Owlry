@@ -29,6 +29,18 @@ pub struct QueryParams {
     pub tag_filter: Option<String>,
 }
 
+/// The most results a local search gives. A dmenu list is the caller's own
+/// input, and every line of it must be within reach by scrolling, so it is
+/// never cut; `max_results` bounds the daemon's providers, and the local
+/// fallback for them.
+fn local_limit(providers: &ProviderManager, max_results: usize) -> usize {
+    if providers.is_dmenu_mode() {
+        usize::MAX
+    } else {
+        max_results
+    }
+}
+
 /// Result of an async search, sent back to the main thread.
 pub struct QueryResult {
     #[allow(dead_code)]
@@ -248,6 +260,7 @@ impl SearchBackend {
                 providers,
                 frecency,
             } => {
+                let max_results = local_limit(providers, max_results);
                 let frecency_weight = config.providers.frecency_weight;
                 let use_frecency = config.providers.frecency;
 
@@ -314,6 +327,7 @@ impl SearchBackend {
                 providers,
                 frecency,
             } => {
+                let max_results = local_limit(providers, max_results);
                 let frecency_weight = config.providers.frecency_weight;
                 let use_frecency = config.providers.frecency;
 
@@ -513,8 +527,7 @@ fn result_to_launch_item(item: ResultItem) -> LaunchItem {
 
 #[cfg(test)]
 mod tests {
-    use super::newest;
-    use std::sync::mpsc;
+    use super::*;
 
     #[test]
     fn the_worker_asks_only_the_newest_waiting_query() {
@@ -525,6 +538,31 @@ mod tests {
         }
         assert_eq!(newest("f", &rx), "fire");
         assert!(rx.try_recv().is_err(), "the ones passed over are gone");
+    }
+
+    #[test]
+    fn a_dmenu_list_is_never_cut_to_max_results() {
+        let lines = (1..=300).map(|n| format!("line {n}"));
+        let dmenu: Box<dyn Provider> = Box::new(DmenuProvider::with_lines(lines));
+        let mut backend = SearchBackend::Local {
+            providers: Box::new(ProviderManager::new(vec![dmenu], Vec::new())),
+            frecency: FrecencyStore::at(std::path::PathBuf::new()),
+        };
+        let filter = ProviderFilter::all();
+        for frecency in [true, false] {
+            let mut config = Config::default();
+            config.providers.frecency = frecency;
+            let all = backend.search("", 100, &filter, &config);
+            assert_eq!(all.len(), 300, "empty field, frecency {frecency}");
+            assert_eq!(all[0].name, "line 1", "in the input's order");
+            assert_eq!(all[299].name, "line 300");
+            let some = backend.search_with_tag("line", 100, &filter, &config, None);
+            assert_eq!(some.len(), 300, "every match, frecency {frecency}");
+        }
+
+        // Anything else local keeps the cap.
+        let other = ProviderManager::new(Vec::new(), Vec::new());
+        assert_eq!(local_limit(&other, 100), 100);
     }
 
     #[test]
