@@ -47,6 +47,7 @@ fn read_bounded_line(reader: &mut BufReader<UnixStream>, max: usize) -> io::Resu
 /// IPC client that connects to the owlryd daemon Unix socket
 /// and provides typed methods for all IPC operations.
 pub struct CoreClient {
+    path: PathBuf,
     stream: UnixStream,
     reader: BufReader<UnixStream>,
 }
@@ -61,7 +62,11 @@ impl CoreClient {
         crate::ipc_auth::ensure_same_uid(&stream)?;
         stream.set_read_timeout(Some(Duration::from_secs(5)))?;
         let reader = BufReader::new(stream.try_clone()?);
-        Ok(Self { stream, reader })
+        Ok(Self {
+            path: socket_path.to_path_buf(),
+            stream,
+            reader,
+        })
     }
 
     /// Try connecting to the daemon. If the socket isn't available, attempt
@@ -138,13 +143,11 @@ impl CoreClient {
         modes: Option<Vec<String>>,
         prefix: Option<String>,
     ) -> io::Result<Vec<ResultItem>> {
-        self.send(&Request::Query {
+        match self.round_trip(&Request::Query {
             text: text.to_string(),
             modes,
             prefix,
-        })?;
-
-        match self.receive()? {
+        })? {
             Response::Results { items } => Ok(items),
             Response::Error { message } => Err(io::Error::other(message)),
             other => Err(io::Error::new(
@@ -156,12 +159,10 @@ impl CoreClient {
 
     /// Record a launch event for frecency tracking.
     pub fn launch(&mut self, item_id: &str, provider: &str) -> io::Result<()> {
-        self.send(&Request::Launch {
+        match self.round_trip(&Request::Launch {
             item_id: item_id.to_string(),
             provider: provider.to_string(),
-        })?;
-
-        match self.receive()? {
+        })? {
             Response::Ack => Ok(()),
             Response::Error { message } => Err(io::Error::other(message)),
             other => Err(io::Error::new(
@@ -173,9 +174,7 @@ impl CoreClient {
 
     /// List all available providers from the daemon.
     pub fn providers(&mut self) -> io::Result<Vec<ProviderDesc>> {
-        self.send(&Request::Providers)?;
-
-        match self.receive()? {
+        match self.round_trip(&Request::Providers)? {
             Response::Providers { list } => Ok(list),
             Response::Error { message } => Err(io::Error::other(message)),
             other => Err(io::Error::new(
@@ -187,11 +186,9 @@ impl CoreClient {
 
     /// Refresh all static providers, or one provider identified by its id.
     pub fn refresh(&mut self, provider: Option<&str>) -> io::Result<()> {
-        self.send(&Request::Refresh {
+        match self.round_trip(&Request::Refresh {
             provider: provider.map(str::to_string),
-        })?;
-
-        match self.receive()? {
+        })? {
             Response::Ack => Ok(()),
             Response::Error { message } => Err(io::Error::other(message)),
             other => Err(io::Error::new(
@@ -203,9 +200,7 @@ impl CoreClient {
 
     /// Toggle the launcher window visibility.
     pub fn toggle(&mut self) -> io::Result<()> {
-        self.send(&Request::Toggle)?;
-
-        match self.receive()? {
+        match self.round_trip(&Request::Toggle)? {
             Response::Ack => Ok(()),
             Response::Error { message } => Err(io::Error::other(message)),
             other => Err(io::Error::new(
@@ -218,11 +213,9 @@ impl CoreClient {
     /// Execute a plugin action command (e.g., "POMODORO:start").
     /// Returns Ok(true) if the plugin handled the action, Ok(false) if not.
     pub fn plugin_action(&mut self, command: &str) -> io::Result<bool> {
-        self.send(&Request::PluginAction {
+        match self.round_trip(&Request::PluginAction {
             command: command.to_string(),
-        })?;
-
-        match self.receive()? {
+        })? {
             Response::Ack => Ok(true),
             Response::Error { .. } => Ok(false),
             other => Err(io::Error::new(
@@ -234,12 +227,10 @@ impl CoreClient {
 
     /// Query a plugin's submenu actions.
     pub fn submenu(&mut self, plugin_id: &str, data: &str) -> io::Result<Vec<ResultItem>> {
-        self.send(&Request::Submenu {
+        match self.round_trip(&Request::Submenu {
             plugin_id: plugin_id.to_string(),
             data: data.to_string(),
-        })?;
-
-        match self.receive()? {
+        })? {
             Response::SubmenuItems { items } => Ok(items),
             Response::Error { message } => Err(io::Error::other(message)),
             other => Err(io::Error::new(
@@ -253,11 +244,35 @@ impl CoreClient {
     // Internal helpers
     // =========================================================================
 
+    /// Send `request` and read the reply. The daemon closes a connection
+    /// that has been idle for 30 seconds (`server.rs`, `handle_client`), so
+    /// a window left open that long finds its socket closed: then this
+    /// connects again and sends once more. Only a send that failed is
+    /// retried: that request never reached the daemon, so a launch is never
+    /// recorded twice.
+    fn round_trip(&mut self, request: &Request) -> io::Result<Response> {
+        if let Err(e) = self.send(request) {
+            if !matches!(
+                e.kind(),
+                io::ErrorKind::BrokenPipe
+                    | io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::NotConnected
+            ) {
+                return Err(e);
+            }
+            *self = Self::connect(&self.path)?;
+            self.send(request)?;
+        }
+        self.receive()
+    }
+
     fn send(&mut self, request: &Request) -> io::Result<()> {
-        let json = serde_json::to_string(request)
+        let mut line = serde_json::to_string(request)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        writeln!(self.stream, "{json}")?;
-        self.stream.flush()
+        line.push('\n');
+        // One write: a send that fails has then sent nothing the daemon would
+        // act on, which round_trip's retry relies on.
+        self.stream.write_all(line.as_bytes())
     }
 
     fn receive(&mut self) -> io::Result<Response> {
@@ -418,6 +433,64 @@ mod tests {
             "prefix field must be omitted when None; got: {}",
             request_line
         );
+    }
+
+    /// A socket path no other test uses.
+    fn mock_socket() -> (PathBuf, UnixListener) {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("owlry-test-{}-{}", std::process::id(), n));
+        let _ = std::fs::create_dir_all(&dir);
+        let sock = dir.join("test.sock");
+        let _ = std::fs::remove_file(&sock);
+        let listener = UnixListener::bind(&sock).expect("bind mock socket");
+        (sock, listener)
+    }
+
+    #[test]
+    fn a_connection_the_daemon_closed_is_made_again() {
+        let (sock, listener) = mock_socket();
+        let (closed_tx, closed_rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            // The first connection goes idle and the daemon drops it.
+            drop(listener.accept().expect("accept"));
+            closed_tx.send(()).unwrap();
+            let (stream, _) = listener.accept().expect("accept again");
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("read request");
+            let mut writer = stream;
+            writeln!(writer, "{}", serde_json::to_string(&Response::Ack).unwrap()).unwrap();
+        });
+
+        let mut client = CoreClient::connect(&sock).expect("connect");
+        closed_rx.recv().unwrap();
+        client.toggle().expect("toggle after a reconnect");
+        let _ = std::fs::remove_file(&sock);
+        let _ = std::fs::remove_dir(sock.parent().unwrap());
+    }
+
+    #[test]
+    fn a_request_sent_but_unanswered_is_not_sent_again() {
+        let (sock, listener) = mock_socket();
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            let mut line = String::new();
+            BufReader::new(stream)
+                .read_line(&mut line)
+                .expect("read request");
+            // Closed without a reply: the launch may have been recorded.
+            listener.set_nonblocking(true).unwrap();
+            thread::sleep(Duration::from_millis(300));
+            tx.send(listener.accept().is_ok()).unwrap();
+        });
+
+        let mut client = CoreClient::connect(&sock).expect("connect");
+        let err = client.launch("firefox", "app").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+        assert!(!rx.recv().unwrap(), "the launch was sent a second time");
+        let _ = std::fs::remove_file(&sock);
+        let _ = std::fs::remove_dir(sock.parent().unwrap());
     }
 
     #[test]
