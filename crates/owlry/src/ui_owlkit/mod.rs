@@ -3,9 +3,8 @@
 //! `owlkit-ui`); it talks to the same daemon over the same socket and
 //! launches through the same code (`crate::launch`) as the GTK client.
 //!
-//! Not here yet, against the GTK client: IME, AT-SPI, custom GTK CSS themes
-//! (only the `[appearance]` colour tokens apply), and lazy paging past
-//! `max_results`.
+//! Not here yet, against the GTK client: IME, AT-SPI and custom GTK CSS
+//! themes (only the `[appearance]` colour tokens apply).
 
 mod draw;
 mod fallback;
