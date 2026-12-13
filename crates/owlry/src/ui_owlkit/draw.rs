@@ -87,6 +87,12 @@ const TAG_RADIUS: f32 = 4.0;
 const TAG_ALPHA: f32 = 0.5;
 const TAG_GAP: f32 = 4.0;
 const NAME_TAG_GAP: f32 = 8.0;
+/// The scroll thumb at the list's right edge: its width, its distance from
+/// the edge (inside a row's padding, clear of the badge) and its least
+/// height.
+const THUMB: f32 = 4.0;
+const THUMB_INSET: f32 = 3.0;
+const THUMB_MIN: f32 = 24.0;
 
 /// The fonts, the lines kept between frames, the icon theme, and what
 /// owlkit's text field keeps between frames (its focus).
@@ -379,6 +385,13 @@ pub fn frame(
         field(p, painter, &pen, (&mut m.edit, &m.placeholder), l.field);
     }
     rows(p, painter, &pen, m, &l);
+    // Over the rows, and on every band: a row repainted alone takes its
+    // piece of the thumb with it.
+    if let Some(r) = thumb(l.list, l.rows, m.results.len(), m.top, s)
+        && p.near(r, reach)
+    {
+        rounded(p, r, r.width / 2.0, pen.pal.text_secondary, None);
+    }
     if p.near(l.hints, reach) {
         let hints = Text::Kept(Public::shown(&m.hints));
         let muted = pen.pal.text_secondary;
@@ -516,6 +529,24 @@ fn rows(p: &mut Canvas<'_>, painter: &mut Painter, pen: &Pen<'_>, m: &Model, l: 
         }
         row(p, painter, pen, item, r, selected);
     }
+}
+
+/// Where the scroll thumb sits in `list`: `rows` of `len` results in view
+/// from `top`, at scale `s`. Its height is the share of the results in view
+/// and its place the share scrolled past. None when every result is in
+/// view. It only shows the place; the wheel and the keys scroll.
+fn thumb(list: Rect, rows: usize, len: usize, top: usize, s: f32) -> Option<Rect> {
+    let hidden = len.checked_sub(rows).filter(|&hidden| hidden > 0)?;
+    let height = (list.height * rows as f32 / len as f32)
+        .max(THUMB_MIN * s)
+        .min(list.height);
+    let scrolled = top.min(hidden) as f32 / hidden as f32;
+    Some(Rect {
+        x: list.x + list.width - (THUMB_INSET + THUMB) * s,
+        y: list.y + (list.height - height) * scrolled,
+        width: THUMB * s,
+        height,
+    })
 }
 
 /// One result: its icon, its name (and its tags) over its description, its
@@ -989,6 +1020,42 @@ mod tests {
             );
             assert!(band.data() == whole.data(), "{r:?} in a window at {wy}");
         }
+    }
+
+    #[test]
+    fn the_scroll_thumb_shows_how_far_the_list_is_scrolled() {
+        let list = Rect {
+            x: 28.0,
+            y: 132.0,
+            width: 600.0,
+            height: 420.0,
+        };
+        // Everything in view, or nothing to show: no thumb.
+        assert!(thumb(list, 7, 7, 0, 1.0).is_none());
+        assert!(thumb(list, 7, 3, 0, 1.0).is_none());
+        assert!(thumb(list, 7, 0, 0, 1.0).is_none());
+
+        // 7 of 14 in view: half the list's height, from the top to the end.
+        let at = |top| thumb(list, 7, 14, top, 1.0).unwrap();
+        assert_eq!((at(0).y, at(0).height), (132.0, 210.0));
+        assert_eq!(at(7).y + at(7).height, list.y + list.height);
+        assert!(at(0).y < at(3).y && at(3).y < at(7).y);
+        // A top past the end (results replaced, not yet clamped) stays in.
+        assert_eq!(at(99).y, at(7).y);
+        // Inside the row's padding, right of where a badge ends.
+        assert_eq!(at(0).x + at(0).width, list.x + list.width - THUMB_INSET);
+        assert!(at(0).x > list.x + list.width - ROW_PAD);
+
+        // A long list keeps a thumb worth seeing, and it scales.
+        let long = thumb(list, 7, 5000, 0, 1.0).unwrap();
+        assert_eq!(long.height, THUMB_MIN);
+        let scaled = thumb(list, 7, 5000, 0, 2.0).unwrap();
+        assert_eq!(
+            (scaled.width, scaled.height),
+            (2.0 * THUMB, 2.0 * THUMB_MIN)
+        );
+        let end = thumb(list, 7, 5000, 4993, 1.0).unwrap();
+        assert_eq!(end.y + end.height, list.y + list.height);
     }
 
     #[test]
